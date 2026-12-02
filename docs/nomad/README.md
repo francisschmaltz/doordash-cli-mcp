@@ -2,7 +2,7 @@
 
 [doordash-cli-mcp.nomad.hcl](doordash-cli-mcp.nomad.hcl) runs one Linux amd64
 allocation on port 8787. Node 24 and the complete, checksum-verified DoorDash
-CLI v0.2.5 distribution are in the image. Persistent application state lives
+CLI v0.2.6 distribution are in the image. Persistent application state lives
 in PostgreSQL; the allocation needs no host volume or macOS Keychain.
 
 The job reads `nomad/jobs/doordash-cli-mcp` through an ordinary `nomadVar`
@@ -132,33 +132,29 @@ through MCP requires no Variable change or restart.
 
 ## Login and MCP connection
 
-On a laptop with browser sign-in, run the [supported export command](https://developer.doordash.com/en-US/docs/cli/tutorials/get_started/):
-
-```bash
-./dd-cli export-token
-```
-
-Provide its output through the authenticated MCP tool:
+Set `DD_MCP_BROWSER_URL` in the Nomad task to an HTTPS origin your browser can
+reach. A private HTTPS hostname works. Route `/auth/doordash/*` from that
+hostname to the service. Connect your MCP client using the bearer token below.
+To sign in to DoorDash or renew an expired credential, call:
 
 ```json
-{"name":"doordash_auth","arguments":{"access_token":"EXPORTED_TOKEN"}}
+{"name":"doordash_auth","arguments":{"start_browser_sign_in":true}}
 ```
 
-Any active MCP bearer can use `doordash_auth`; purchase permission remains a
-separate setting. The tool validates a replacement with a read-only DoorDash
-command, saves it in PostgreSQL, and starts using it immediately. Invalid
-replacements leave the current credential intact. Calling it without
-`access_token` returns authentication status and renewal instructions.
+Open the returned link and sign in on DoorDash. Copy the full localhost URL
+from the final tab, even if it shows a connection error, and paste it into
+the original sign-in page. The server validates the credential with a read-only
+DoorDash command and saves it in PostgreSQL. Call `doordash_auth` without
+arguments to check status. Any active MCP bearer can use this flow.
 
 For first boot, `dd_cli_access_token` can instead seed an empty credential
 store. Once PostgreSQL has a credential, that environment value is ignored,
 including after restarts. Remove the bootstrap value from the Variable once
 stored if desired; keep its key empty so template rendering continues.
 
-The exported credential contains an access token only; it cannot renew itself
-headlessly. When it expires, the assistant asks for another exported token and
-calls `doordash_auth` in the same conversation. Follow the original inspection
-and duplicate-submission rules for any cart/order command already attempted.
+The credential expires. When it does, repeat browser sign-in. Follow the
+original inspection and duplicate-submission rules for any cart or order
+command already attempted.
 
 Open `https://YOUR_HOST/`, authenticate with `admin_access_token`, and generate
 an MCP bearer. Configure the client with:
@@ -166,6 +162,9 @@ an MCP bearer. Configure the client with:
 - Transport: `MCP (Streamable HTTP)`
 - URL: `https://YOUR_HOST/mcp`
 - Authentication: the generated MCP bearer token
+
+For Open WebUI, set `DD_MCP_TOOL_PREFIX` in the task environment to the
+connection ID if you want the model's tool instructions to use that prefix.
 
 Disconnect and reconnect clients that cache tool schemas after an upgrade.
 The admin secret and MCP bearers serve different interfaces.

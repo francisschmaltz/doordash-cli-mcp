@@ -68,9 +68,11 @@ job "doordash-cli-mcp" {
       }
 
       env {
-        NODE_ENV = "production"
-        HOST     = "0.0.0.0"
-        PORT     = "8787"
+        NODE_ENV           = "production"
+        HOST               = "0.0.0.0"
+        PORT               = "8787"
+        DD_MCP_BROWSER_URL = "https://doordash.internal.example.com"
+        DD_MCP_TOOL_PREFIX = ""
       }
 
       template {

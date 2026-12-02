@@ -16,10 +16,10 @@ import {
 import os from "node:os";
 import path from "node:path";
 
-const VERSION = "0.2.5";
+const VERSION = "0.2.6";
 const RELEASES = {
-  "darwin-arm64": "7ba0bcc3371126b3046c4085ddcf4807f21e9e2ed1e51e1580c9e1beab208b8b",
-  "linux-amd64": "caef8f3450b11c6e8c0ffca16e335b7fa74a6d0bc673e34ddd2239528c96629d"
+  "darwin-arm64": "6f9bad1c93812c181fc65a6449c8d61d59ab872bbf3e60a6a6f061725396d5af",
+  "linux-amd64": "b6abad40c4881589611d3b87e8f5e68fa5473f12469bd2a9d71db7064c5ff051"
 };
 
 function parseOptions(args) {
@@ -38,7 +38,7 @@ function parseOptions(args) {
   options.destination = path.resolve(options.destination);
   options.link = path.resolve(options.link);
   if (!RELEASES[options.platform]) {
-    throw new Error("DoorDash CLI v0.2.5 supports darwin-arm64 and linux-amd64.");
+    throw new Error(`DoorDash CLI v${VERSION} supports darwin-arm64 and linux-amd64.`);
   }
   const host = `${process.platform}-${process.arch === "x64" ? "amd64" : process.arch}`;
   if (options.platform !== host) {

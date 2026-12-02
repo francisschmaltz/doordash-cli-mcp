@@ -42,7 +42,7 @@ export function validateArguments(args) {
 
   if (["login", "export-token"].includes(args[0])) {
     throw new DoorDashCliError(
-      "Login cannot run through MCP. Run `dd-cli export-token` on a computer with a browser, then provide the token through doordash_auth."
+      "Raw login commands cannot run through MCP. Use doordash_auth to start browser sign-in."
     );
   }
 }
@@ -156,20 +156,44 @@ export function runDoorDashCli(args, options = {}) {
   validateArguments(args);
   assertPurchaseAllowed(args, options.allowPurchases ?? false);
 
-  const cliPath = resolveCliPath(options.cliPath);
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const cliArgs = buildCliArguments(args);
+  return runCliProcess(buildCliArguments(args), {
+    ...options,
+    env: {
+      ...process.env,
+      ...(options.accessToken !== undefined
+        ? { DD_CLI_ACCESS_TOKEN: options.accessToken }
+        : {})
+    }
+  });
+}
+
+export function runDoorDashTokenExport({ directory, callbackUrl, timeoutMs }) {
+  const args = callbackUrl === undefined
+    ? ["--json-output", "export-token", "--start"]
+    : ["--json-output", "export-token", "--finish", "-"];
+  return runCliProcess(args, {
+    timeoutMs,
+    input: callbackUrl,
+    env: {
+      HOME: directory,
+      XDG_CONFIG_HOME: directory,
+      DD_CLI_CA_BUNDLE: process.env.DD_CLI_CA_BUNDLE
+    }
+  });
+}
+
+function runCliProcess(cliArgs, { cliPath: configuredPath, timeoutMs = DEFAULT_TIMEOUT_MS, env, input }) {
+  const cliPath = resolveCliPath(configuredPath);
 
   return new Promise((resolve, reject) => {
     const child = spawn(cliPath, cliArgs, {
-      env: {
-        ...process.env,
-        ...(options.accessToken !== undefined
-          ? { DD_CLI_ACCESS_TOKEN: options.accessToken }
-          : {})
-      },
-      stdio: ["ignore", "pipe", "pipe"]
+      env,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"]
     });
+    if (input !== undefined) {
+      child.stdin.on("error", () => {}); // A CLI that exits early closes stdin.
+      child.stdin.end(input);
+    }
 
     let stdout = "";
     let stderr = "";
@@ -224,16 +248,20 @@ export function runDoorDashCli(args, options = {}) {
           return;
         }
 
-        const parsedMessage =
-          result.data && typeof result.data === "object"
-            ? errorMessageFromEnvelope(result.data)
-            : undefined;
+        const stderrError = parseOutput(stderr)?.error;
+        const parsedMessage = (result.data && typeof result.data === "object"
+          ? errorMessageFromEnvelope(result.data)
+          : undefined);
         const message =
+          errorText(stderrError) ||
           parsedMessage ||
           stderr.trim() ||
           stdout.trim() ||
           `DoorDash CLI exited with code ${code}.`;
-        reject(new DoorDashCliError(message, result));
+        reject(new DoorDashCliError(message, {
+          ...result,
+          ...(typeof stderrError?.code === "string" ? { code: stderrError.code } : {})
+        }));
       });
     });
 

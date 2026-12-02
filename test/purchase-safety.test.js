@@ -923,7 +923,7 @@ test("authentication recovery after an attempted submission never permits a seco
   const attempted = await mcpRequest(mcpHandler, auth, "order_submit", input, 2);
   assert.equal(attempted.result.structuredContent.error.code, "SUBMISSION_OUTCOME_UNKNOWN");
   assert.equal(attempted.result.structuredContent.error.recovery_tool, "doordash_auth");
-  assert.match(attempted.result.content[0].text, /Ask the user/);
+  assert.match(attempted.result.content[0].text, /start_browser_sign_in: true/);
   assert.equal(store.getSubmissionAttempt("cart-renewal").status, "unknown");
   const renewal = await mcpRequest(mcpHandler, auth, "doordash_auth", { access_token: "renewed-fixture-token" }, 3);
   assert.equal(renewal.result.structuredContent.authenticated, true);

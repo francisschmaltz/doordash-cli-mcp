@@ -3137,6 +3137,7 @@ function credentialsProject(data) {
     ["configured", source.configured],
     ["authenticated", source.authenticated],
     ["expires_at", stringValue(source.expires_at)],
+    ["sign_in_url", stringValue(source.sign_in_url)],
     ["message", source.message]
   ]));
 }
@@ -3292,6 +3293,7 @@ const schemaByKind = {
     configured: z.boolean(),
     authenticated: z.boolean(),
     expires_at: optionalString,
+    sign_in_url: optionalString,
     message: z.string()
   }),
   address_list: cardSchema("address_list", {
@@ -3534,6 +3536,7 @@ function publicSuccessFields(kind) {
         configured: z.boolean(),
         authenticated: z.boolean(),
         expires_at: optionalString,
+        sign_in_url: optionalString,
         message: z.string()
       };
     case "address_list":
@@ -3734,6 +3737,25 @@ const toolContracts = {
   list_payment_methods: contracts.paymentMethods,
   order_submit: contracts.orderSubmit
 };
+
+const toolReferences = new RegExp(
+  String.raw`(https?://[^\s<>)]+|"(?:\\.|[^"\\])*")|(?<![\w/-])(?:${Object.keys(toolContracts).filter((name) => name.includes("_")).join("|")})(?![\w/-])`,
+  "g"
+);
+
+export function createToolNameGuidance(prefix = "") {
+  if (!prefix) return {};
+  if (!/^[A-Za-z0-9_-]+$/.test(prefix)) {
+    throw new Error("DD_MCP_TOOL_PREFIX may contain only letters, numbers, underscores, and hyphens.");
+  }
+  const displayPrefix = `${prefix}_`;
+  return {
+    instructions: `Use the exact tool names exposed by your MCP client. In Open WebUI, add the "${displayPrefix}" prefix to a canonical DoorDash tool name. For example, show_cart appears as ${displayPrefix}show_cart.`,
+    formatInstructions: (text) => text.replace(toolReferences, (reference, verbatim) =>
+      verbatim ?? displayPrefix + reference
+    )
+  };
+}
 
 const commandContracts = new Map([
   ["address list", contracts.addresses],
@@ -4133,7 +4155,10 @@ function summarizeCartErrors(value) {
 export function summarizeResponse(value) {
   if (value.error) {
     if (value.error.recovery_tool === "doordash_auth") {
-      return `${value.error.code}: ${value.error.message} Call doordash_auth with {} for login instructions. Ask the user for a replacement from dd-cli export-token, then call doordash_auth with access_token. Do not retry a mutation already attempted; inspect its outcome first.`;
+      const renewal = value.error.message.includes("start_browser_sign_in")
+        ? ""
+        : " Call doordash_auth with start_browser_sign_in: true and show the user the link. If a mutation was already attempted, inspect its outcome first.";
+      return `${value.error.code}: ${value.error.message}${renewal}`;
     }
     const next = value.error.recovery_tool
       ? ` Next: call ${value.error.recovery_tool} once with ${JSON.stringify(value.error.recovery_arguments || {})}.`
@@ -4143,7 +4168,7 @@ export function summarizeResponse(value) {
 
   switch (value.kind) {
     case "credential_status":
-      return value.message;
+      return value.sign_in_url ? `[Sign in to DoorDash](${value.sign_in_url})\n\n${value.message}` : value.message;
     case "store_search":
       return `Found ${plural(value.stores.length, "DoorDash store")}.`;
     case "store_details":

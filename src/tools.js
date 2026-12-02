@@ -452,37 +452,50 @@ function annotations({
   };
 }
 
-function register(server, name, config, handler) {
-  return server.registerTool(
-    name,
-    {
-      ...config,
-      outputSchema: publicOutputSchemaForTool(name)
-    },
-    (input, ...args) => handler(normalizeToolInput(input), ...args)
-  );
-}
-
 export function registerDoorDashTools(server, context) {
+  const { formatInstructions } = context;
+  function register(name, config, handler) {
+    return server.registerTool(
+      name,
+      {
+        ...config,
+        description: formatInstructions ? formatInstructions(config.description) : config.description,
+        outputSchema: publicOutputSchemaForTool(name)
+      },
+      async (input, ...args) => {
+        const result = await handler(normalizeToolInput(input), ...args);
+        if (!formatInstructions || result.content?.[0]?.type !== "text") return result;
+        const [summary, ...rest] = result.content;
+        return {
+          ...result,
+          content: [{ ...summary, text: formatInstructions(summary.text) }, ...rest]
+        };
+      }
+    );
+  }
+
   register(
-    server,
     "doordash_auth",
     {
       title: "DoorDash Authentication",
       description:
-        "Check DoorDash sign-in, or validate and save a replacement access token during this conversation. If sign-in expired, ask the user to run dd-cli export-token on a computer with a browser and provide the token. Never invent a token or include it in intent, summaries, or other tool arguments. After renewal, inspect any write already attempted before continuing; never resubmit a recorded order attempt.",
+        "Check DoorDash sign-in or start browser sign-in. If sign-in is missing or expired, call with start_browser_sign_in: true and show the returned link to the user. They complete sign-in in the browser. Then call with no arguments to check status. After renewal, inspect any write already attempted before continuing; never resubmit a recorded order attempt.",
       inputSchema: canonicalObject({
+        start_browser_sign_in: z.literal(true).optional().describe(
+          "Start a browser sign-in session and return its link."
+        ),
         access_token: z.string().min(1).max(65_536).optional().describe(
-          "Access token supplied by the user from dd-cli export-token. Omit to check status."
+          "Manual fallback for a user-supplied dd-cli export-token value. Use separately from browser sign-in."
         )
+      }).refine((input) => !(input.start_browser_sign_in && input.access_token !== undefined), {
+        message: "Choose browser sign-in or provide an exported access token."
       }),
-      annotations: annotations({ readOnly: false, idempotent: true })
+      annotations: annotations({ readOnly: false, idempotent: false })
     },
     async (input) => context.doordashAuth(input)
   );
 
   register(
-    server,
     "list_addresses",
     {
       title: "List DoorDash Addresses",
@@ -495,7 +508,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "set_default_address",
     {
       title: "Set Default DoorDash Address",
@@ -531,7 +543,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "build_grocery_list",
     {
       title: "Build DoorDash Grocery List",
@@ -559,7 +570,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "find_items",
     {
       title: "Find DoorDash Grocery or Retail Products",
@@ -577,7 +587,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "find_nearby_stores",
     {
       title: "Find Nearby DoorDash Stores",
@@ -594,7 +603,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "get_item_details",
     {
       title: "Get DoorDash Item Details",
@@ -627,7 +635,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "get_menu",
     {
       title: "Get DoorDash Restaurant Menu",
@@ -644,7 +651,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "search_restaurants",
     {
       title: "Search DoorDash Restaurants",
@@ -661,7 +667,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "get_store_details",
     {
       title: "Get DoorDash Store Details",
@@ -678,7 +683,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "add_cart_items",
     {
       title: "Add DoorDash Cart Items",
@@ -735,7 +739,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "delete_cart",
     {
       title: "Delete DoorDash Cart",
@@ -775,7 +778,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "list_carts",
     {
       title: "List DoorDash Carts",
@@ -790,7 +792,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "remove_cart_item",
     {
       title: "Remove DoorDash Cart Item",
@@ -831,7 +832,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "show_cart",
     {
       title: "Show DoorDash Cart",
@@ -848,7 +848,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "create_checkout_link",
     {
       title: "Create DoorDash Checkout Link",
@@ -865,7 +864,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "list_orders",
     {
       title: "List DoorDash Orders",
@@ -881,7 +879,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "preview_order",
     {
       title: "Preview DoorDash Order",
@@ -900,7 +897,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "get_receipt",
     {
       title: "Get DoorDash Receipt",
@@ -921,7 +917,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "reorder",
     {
       title: "Reorder DoorDash Order",
@@ -937,7 +932,6 @@ export function registerDoorDashTools(server, context) {
   );
 
   register(
-    server,
     "order_status",
     {
       title: "Check DoorDash Order Status",
@@ -954,7 +948,6 @@ export function registerDoorDashTools(server, context) {
 
   if (hasPurchaseAccess(context.authInfo)) {
     register(
-      server,
       "list_payment_methods",
       {
         title: "List DoorDash Payment Cards",
@@ -970,7 +963,6 @@ export function registerDoorDashTools(server, context) {
     );
 
     register(
-      server,
       "order_submit",
       {
         title: "Submit DoorDash Order",

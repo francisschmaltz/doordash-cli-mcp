@@ -193,7 +193,7 @@ test("credential status exposes only status and renewal guidance", () => {
   assert.equal("access_token" in projected, false);
 });
 
-test("authentication recovery asks for a new credential and preserves mutation inspection", () => {
+test("authentication recovery offers browser sign-in and preserves mutation inspection", () => {
   const error = new Error("DoorDash authentication is missing or expired.");
   error.code = "DOORDASH_AUTH_REQUIRED";
   const projected = errorEnvelope(contracts.orderSubmit, error);
@@ -201,7 +201,7 @@ test("authentication recovery asks for a new credential and preserves mutation i
   assert.equal(projected.error.recovery_tool, "doordash_auth");
   assert.equal(projected.error.retryable, false);
   const summary = toToolResult(projected).content[0].text;
-  assert.match(summary, /Ask the user for a replacement from dd-cli export-token/);
+  assert.match(summary, /start_browser_sign_in: true/);
   assert.match(summary, /inspect its outcome first/);
   assert.doesNotMatch(summary, /retry once/);
 });
@@ -221,6 +221,6 @@ test("auth failure after a write retains unknown outcome and asks for renewal fi
   assert.equal(projected.error.retryable, false);
   const summary = toToolResult(projected).content[0].text;
   assert.match(summary, /After renewal, call show_cart/);
-  assert.match(summary, /Ask the user for a replacement from dd-cli export-token/);
+  assert.match(summary, /start_browser_sign_in: true/);
   assert.match(summary, /inspect its outcome first/);
 });

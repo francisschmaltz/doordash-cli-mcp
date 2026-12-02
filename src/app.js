@@ -15,6 +15,7 @@ import { ActivityLog } from "./activity-log.js";
 import { DoorDashCredentialManager, RENEWAL_INSTRUCTIONS } from "./doordash-credentials.js";
 import { createAdminAuth } from "./admin-auth.js";
 import { createTokenVerifier } from "./auth.js";
+import { createBrowserSignIn } from "./browser-sign-in.js";
 import {
   addCartItemsArgs,
   checkoutLinkArgs,
@@ -44,6 +45,7 @@ import {
 import {
   contractForCommand,
   contracts,
+  createToolNameGuidance,
   classifyOrderStatus,
   normalizeOrderStatusData,
   errorEnvelope,
@@ -990,8 +992,11 @@ function validateCardPayment(input, paymentMethods) {
 export function createDoorDashApp({
   securityStore,
   adminAccessToken,
+  browserUrl = "http://127.0.0.1:8787",
+  toolPrefix,
   cliTimeoutMs = 120_000,
   runCli = runDoorDashCli,
+  runTokenExport,
   credentialManager,
   activityLog = new ActivityLog({ capacity: 100 }),
   startedAt = new Date(),
@@ -1001,6 +1006,7 @@ export function createDoorDashApp({
   if (!securityStore) {
     throw new Error("createDoorDashApp requires securityStore.");
   }
+  const { instructions, formatInstructions } = createToolNameGuidance(toolPrefix);
   const credentials = credentialManager || new DoorDashCredentialManager({
     securityStore,
     runCli,
@@ -2420,31 +2426,48 @@ export function createDoorDashApp({
     }
   }
 
-  async function doordashAuth(input, authInfo) {
-    let stateChangeToken;
+  async function assertAuthAccess(token) {
+    if (!await securityStore.verifyToken(token)) {
+      throw new DoorDashCliError("Unknown or revoked MCP token.", { code: "MCP_ACCESS_REVOKED" });
+    }
+  }
+
+  async function saveDoorDashCredential(accessToken, beforeCommit) {
+    const stateChangeToken = acquireCheckoutStateChange({
+      operation: "doordash_auth",
+      stateScope: "account"
+    });
     try {
-      const assertCurrentAccess = async () => {
-        if (!await securityStore.verifyToken(authInfo?.token)) {
-          throw new DoorDashCliError("Unknown or revoked MCP token.", { code: "MCP_ACCESS_REVOKED" });
-        }
-      };
+      const result = await credentials.replace(accessToken, { beforeCommit });
+      knownMenuIdsByStore.clear();
+      return result;
+    } finally {
+      releaseCheckoutStateChange(stateChangeToken);
+    }
+  }
+
+  const browserSignIn = createBrowserSignIn({
+    browserUrl,
+    assertAccess: assertAuthAccess,
+    saveCredential: saveDoorDashCredential,
+    timeoutMs: cliTimeoutMs,
+    runTokenExport
+  });
+
+  async function doordashAuth(input, authInfo) {
+    const assertCurrentAccess = () => assertAuthAccess(authInfo?.token);
+    try {
       await assertCurrentAccess();
-      let result;
-      if (input.access_token !== undefined) {
-        stateChangeToken = acquireCheckoutStateChange({
-          operation: "doordash_auth",
-          stateScope: "account"
-        });
-        result = await credentials.replace(input.access_token, { beforeCommit: assertCurrentAccess });
-        knownMenuIdsByStore.clear();
-      } else {
-        result = await credentials.status();
+      const result = input.access_token === undefined
+        ? await credentials.status()
+        : await saveDoorDashCredential(input.access_token, assertCurrentAccess);
+      if (input.start_browser_sign_in) {
+        result.sign_in_url = await browserSignIn.start(authInfo.token);
+        result.message = "Open the link in your browser and complete DoorDash sign-in within 10 minutes. Then check doordash_auth again.";
       }
       return toToolResult(projectWithContract(contracts.credentials, result));
     } catch (error) {
       return toolError(error, contracts.credentials);
-    } finally {
-      releaseCheckoutStateChange(stateChangeToken);
     }
   }
 
@@ -2453,10 +2476,11 @@ export function createDoorDashApp({
     const server = new McpServer({
       name: "doordash-cli",
       version: SERVER_VERSION
-    });
+    }, { instructions });
 
     registerDoorDashTools(server, {
       authInfo,
+      formatInstructions,
       doordashAuth: (input) => doordashAuth(input, authInfo),
       addCartItems,
       findItems,
@@ -2506,6 +2530,7 @@ export function createDoorDashApp({
   });
 
   app.all("/mcp", bearerAuth, (req, res) => {
+    res.set("Cache-Control", "no-store");
     void nodeHandler(req, res, req.body);
   });
 
@@ -2514,9 +2539,10 @@ export function createDoorDashApp({
     next();
   });
 
-  app.get("/styles.css", (_req, res) => {
+  app.get(["/styles.css", "/auth/doordash/styles.css"], (_req, res) => {
     res.sendFile(STYLES_PATH);
   });
+  app.use(browserSignIn.router);
 
   app.get("/login.js", (_req, res) => {
     res.sendFile(LOGIN_SCRIPT_PATH);
@@ -2659,6 +2685,7 @@ export function createDoorDashApp({
   return {
     app,
     activityLog,
-    mcpHandler
+    mcpHandler,
+    closeBrowserSignIn: browserSignIn.close
   };
 }

@@ -69,7 +69,7 @@ async function rpc(method, params, token) {
 }
 
 try {
-  assert.match(await docker(["run", "--rm", "--platform", "linux/amd64", image, "/usr/local/bin/dd-cli", "--version"]), /0\.2\.5/);
+  assert.match(await docker(["run", "--rm", "--platform", "linux/amd64", image, "/usr/local/bin/dd-cli", "--version"]), /0\.2\.6/);
   assert.equal(await docker(["run", "--rm", "--platform", "linux/amd64", image, "id", "-u"]), "1000", "The image must run as the non-root node user.");
   await docker(["network", "create", network]);
   await docker([
@@ -109,6 +109,14 @@ try {
   assert.equal(auth.status, 200, "Missing DoorDash credentials must remain recoverable through MCP.");
   assert.ok(auth.body.result, "Authentication status should return a tool result.");
   assert.ok(!JSON.stringify(auth.body).includes(adminToken), "Tool responses must omit credentials.");
+  const signIn = await rpc("tools/call", {
+    name: "doordash_auth", arguments: { start_browser_sign_in: true }
+  }, token.token);
+  const signInUrl = signIn.body.result.structuredContent.sign_in_url;
+  assert.equal(new URL(signInUrl).origin, "http://127.0.0.1:8787");
+  const signInPage = await request(new URL(signInUrl).pathname);
+  assert.equal(signInPage.status, 200);
+  assert.match(await signInPage.text(), /https:\/\/identity\.doordash\.com\/authorize/);
 
   await docker(["restart", app]);
   await waitFor(async () => (await request("/health/ready")).status === 200, "server readiness after restart");

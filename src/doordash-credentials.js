@@ -8,7 +8,7 @@ import {
 import { contracts, projectWithContract } from "./response-contract.js";
 
 export const RENEWAL_INSTRUCTIONS =
-  "Ask the user to run dd-cli export-token on a computer with a browser and provide its access token. Call doordash_auth with access_token to continue here without a restart. Inspect any cart or order write already attempted before continuing; never resubmit a recorded order attempt.";
+  "Call doordash_auth with start_browser_sign_in: true and show the user the link. After they finish in the browser, call doordash_auth again to check sign-in. Inspect any cart or order write already attempted before continuing. Never resubmit a recorded order attempt.";
 
 export function accessTokenExpiry(accessToken) {
   try {
@@ -53,11 +53,11 @@ function authenticationFailure(error) {
   const data = details.data?.structuredContent || details.data || {};
   const status = Number(details.status || details.statusCode || data.status_code || data.error?.status);
   const code = String(details.code || data.error?.code || data.error_reason || data.code || "").toUpperCase();
-  if (status === 403 || ["FORBIDDEN", "PERMISSION_DENIED", "INSUFFICIENT_SCOPE"].includes(code)) {
+  if (status === 403 || ["FORBIDDEN", "PERMISSION_DENIED", "INSUFFICIENT_SCOPE", "AUTH_FORBIDDEN", "GATED"].includes(code)) {
     return false;
   }
   return status === 401 ||
-    ["UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED", "MISSING_CREDENTIALS", "NOT_AUTHENTICATED", "DOORDASH_AUTH_REQUIRED"].includes(code) ||
+    ["UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED", "MISSING_CREDENTIALS", "NOT_AUTHENTICATED", "DOORDASH_AUTH_REQUIRED", "AUTH_EXPIRED", "AUTH_MISSING"].includes(code) ||
     /missing credentials|not logged in|not signed in|token (?:has )?expired|expired (?:access )?token|invalid (?:access )?token|sign in with dd-cli login|run dd-cli login|refresh the DD_CLI_ACCESS_TOKEN/i.test(error?.message || "");
 }
 
@@ -158,7 +158,7 @@ export class DoorDashCredentialManager {
       expiresAt = await this.#validate(token);
     } catch {
       throw new DoorDashCliError(
-        "The replacement token could not be validated. The saved credential was not changed. Export a fresh access token and try doordash_auth again, or check DoorDash service availability.",
+        "The replacement token could not be validated. The saved credential was not changed. Start a new browser sign-in or check DoorDash service availability.",
         { code: "CREDENTIAL_VALIDATION_FAILED" }
       );
     }

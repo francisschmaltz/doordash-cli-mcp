@@ -51,10 +51,12 @@ const credentialManager = new DoorDashCredentialManager({
   timeoutMs: CLI_TIMEOUT_MS
 });
 await credentialManager.initialize();
-const { app, mcpHandler } = createDoorDashApp({
+const { app, mcpHandler, closeBrowserSignIn } = createDoorDashApp({
   securityStore,
   credentialManager,
   adminAccessToken: ADMIN_ACCESS_TOKEN,
+  browserUrl: process.env.DD_MCP_BROWSER_URL || `http://127.0.0.1:${PORT}`,
+  toolPrefix: process.env.DD_MCP_TOOL_PREFIX,
   cliTimeoutMs: CLI_TIMEOUT_MS
 });
 
@@ -68,6 +70,7 @@ async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down.`);
   httpServer.close(async () => {
     await mcpHandler.close();
+    await closeBrowserSignIn();
     await securityStore.close();
     process.exit(0);
   });

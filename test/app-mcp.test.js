@@ -79,6 +79,36 @@ function assertTypedOutputSchema(tool) {
   );
 }
 
+test("Open WebUI prefix appears in tool guidance and keeps MCP calls and recovery fields canonical", async (t) => {
+  const store = new SecurityStore({ credential: null });
+  const token = store.createToken({ name: "Open WebUI", allowPurchases: true });
+  const auth = authInfo(store, token.token);
+  const { mcpHandler } = createTestApp({ securityStore: store, toolPrefix: "dash" });
+  t.after(() => mcpHandler.close());
+
+  const { body: initialized } = await mcpRequest(mcpHandler, auth, "initialize", {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1" }
+  });
+  assert.match(initialized.result.instructions, /dash_show_cart/);
+
+  const { body: listed } = await mcpRequest(mcpHandler, auth, "tools/list", {}, 2);
+  const preview = listed.result.tools.find((tool) => tool.name === "preview_order");
+  assert.match(preview.description, /dash_order_submit/);
+  assert.match(preview.description, /dash_list_payment_methods/);
+  assert.ok(listed.result.tools.every(({ name }) => !name.startsWith("dash_")));
+
+  const { body: called } = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_addresses",
+    arguments: {}
+  }, 3);
+  const { content, structuredContent } = called.result;
+  assert.equal(structuredContent.error.recovery_tool, "doordash_auth");
+  assert.match(content[0].text, /Call dash_doordash_auth with start_browser_sign_in: true/);
+  assert.deepEqual(JSON.parse(content[1].text), structuredContent);
+});
+
 test("purchase tools appear only for tokens with the checkbox enabled", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
