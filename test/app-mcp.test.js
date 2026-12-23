@@ -171,7 +171,7 @@ test("purchase tools appear only for tokens with the checkbox enabled", async ()
     (tool) => tool.name === "list_orders"
   ).inputSchema.properties.max;
   assert.equal(orderListMax.default, 10);
-  assert.equal(orderListMax.maximum, 25);
+  assert.equal(orderListMax.maximum, 100);
   assert.deepEqual(
     purchaseNames.filter((name) => name.startsWith("doordash_")),
     ["doordash_auth"]
@@ -728,7 +728,7 @@ test("get_menu preserves category-only menu items", async () => {
   store.close();
 });
 
-test("order status accepts order_uuid copied from list_orders", async () => {
+test("list_orders returns 100 orders and its oldest result can be checked for status", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
@@ -739,8 +739,17 @@ test("order status accepts order_uuid copied from list_orders", async () => {
     securityStore: store,
     runCli: async (args) => {
       calls.push(args);
+      if (args[1] === "history") {
+        return cliResult({
+          orders: Array.from({ length: 100 }, (_, index) => ({
+            order_uuid: `order-${index + 1}`,
+            status: "successful",
+            items: []
+          }))
+        });
+      }
       return cliResult({
-        order_uuid: "order-1",
+        order_uuid: "order-100",
         status: "successful"
       });
     }
@@ -765,6 +774,19 @@ test("order status accepts order_uuid copied from list_orders", async () => {
     /Copy order_uuid from list_orders or order_submit/
   );
 
+  const history = await mcpRequest(
+    mcpHandler,
+    authInfo(store, token.token),
+    "tools/call",
+    { name: "list_orders", arguments: { max: 100, days: 365 } },
+    2
+  );
+  assert.equal(history.body.result.isError, undefined);
+  const { orders } = history.body.result.structuredContent;
+  assert.equal(orders.length, 100);
+  assert.equal(orders.at(-1).order_uuid, "order-100");
+  assert.equal(history.body.result.structuredContent.next_offset, undefined);
+
   const response = await mcpRequest(
     mcpHandler,
     authInfo(store, token.token),
@@ -772,25 +794,172 @@ test("order status accepts order_uuid copied from list_orders", async () => {
     {
       name: "order_status",
       arguments: {
-        order_uuid: "order-1"
+        order_uuid: orders.at(-1).order_uuid
       }
-    }
+    },
+    3
   );
 
   assert.equal(response.body.result.isError, undefined);
   assert.equal(
     response.body.result.structuredContent.order_uuid,
-    "order-1"
+    "order-100"
   );
-  assert.deepEqual(calls[0], [
-    "order",
-    "status",
-    "--order-uuid",
-    "order-1"
+  assert.deepEqual(calls, [
+    ["order", "history", "--max", "100", "--days", "365"],
+    ["order", "status", "--order-uuid", "order-100"]
   ]);
 
   await mcpHandler.close();
   store.close();
+});
+
+test("list_orders pages over only the requested history window", async (t) => {
+  const store = new SecurityStore({ databasePath: ":memory:" });
+  const token = store.createToken({ name: "History reader" });
+  const auth = authInfo(store, token.token);
+  const orders = Array.from({ length: 20 }, (_, index) => ({
+    order_uuid: `order-${index + 1}`,
+    items: []
+  }));
+  const calls = [];
+  const { mcpHandler } = createTestApp({
+    securityStore: store,
+    runCli: async (args) => {
+      calls.push(args);
+      const max = Number(args[args.indexOf("--max") + 1]);
+      return cliResult({ orders: orders.slice(0, max), page_full: max <= orders.length });
+    }
+  });
+  t.after(async () => {
+    await mcpHandler.close();
+    store.close();
+  });
+
+  const first = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { max: 10, days: 30 }
+  });
+  const firstPage = first.body.result.structuredContent;
+  assert.equal(firstPage.next_offset, 10);
+  assert.deepEqual(firstPage.orders, orders.slice(0, 10));
+
+  const second = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { max: 10, days: 30, offset: firstPage.next_offset }
+  }, 2);
+  const secondPage = second.body.result.structuredContent;
+  assert.deepEqual(secondPage.orders, orders.slice(10));
+  assert.equal(secondPage.next_offset, undefined);
+  assert.deepEqual(calls, [
+    ["order", "history", "--max", "11", "--days", "30"],
+    ["order", "history", "--max", "21", "--days", "30"]
+  ]);
+});
+
+test("list_orders filters stores before paging and summary mode only returns identifiers and names", async (t) => {
+  const securityStore = new SecurityStore({ databasePath: ":memory:" });
+  const token = securityStore.createToken({ name: "History reader" });
+  const auth = authInfo(securityStore, token.token);
+  const orders = Array.from({ length: 20 }, (_, index) => ({
+    order_uuid: `order-${index + 1}`,
+    store: index === 12 || index === 17
+      ? { store_id: "store-pasta", name: "Mama Pasta Kitchen", image_url: "https://example.com/pasta.jpg" }
+      : index === 15
+        ? { store_id: "store-pasta-other", name: "Other Pasta Place" }
+        : { store_id: "store-burger", name: "Burger Place" },
+    items: [{ item_id: "item-1", name: "Dinner", quantity: 1 }]
+  }));
+  const calls = [];
+  const { mcpHandler } = createTestApp({
+    securityStore,
+    runCli: async (args) => {
+      calls.push(args);
+      return cliResult({ orders });
+    }
+  });
+  t.after(async () => {
+    await mcpHandler.close();
+    securityStore.close();
+  });
+
+  const search = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { max: 1, store: "pAsTa", summary: true }
+  });
+  const firstMatch = search.body.result.structuredContent;
+  assert.deepEqual(firstMatch.orders, [
+    { order_uuid: "order-13", store: { store_id: "store-pasta", name: "Mama Pasta Kitchen" } }
+  ]);
+  assert.equal(firstMatch.next_offset, 1);
+
+  const second = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { max: 1, offset: firstMatch.next_offset, store: "pAsTa", summary: true }
+  }, 2);
+  assert.deepEqual(second.body.result.structuredContent.orders, [
+    { order_uuid: "order-16", store: { store_id: "store-pasta-other", name: "Other Pasta Place" } }
+  ]);
+
+  const byId = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { store: "store-pasta", summary: true }
+  }, 3);
+  assert.deepEqual(byId.body.result.structuredContent.orders.map((order) => order.order_uuid), [
+    "order-13", "order-18"
+  ]);
+  assert.equal(byId.body.result.structuredContent.next_offset, undefined);
+  assert.deepEqual(calls, Array.from({ length: 3 }, () => [
+    "order", "history", "--max", "100", "--days", "90"
+  ]));
+});
+
+test("list_orders gets receipts directly by UUID and preserves successes when a receipt fails", async (t) => {
+  const store = new SecurityStore({ databasePath: ":memory:" });
+  const token = store.createToken({ name: "History reader" });
+  const auth = authInfo(store, token.token);
+  const calls = [];
+  const { mcpHandler } = createTestApp({
+    securityStore: store,
+    runCli: async (args) => {
+      calls.push(args);
+      if (args[3] === "missing-order") {
+        return cliResult({ success: false, error_reason: "ORDER_NOT_FOUND", message: "Order was not found." });
+      }
+      return cliResult({
+        store_id: "store-1",
+        store_name: "Pasta Place",
+        items: Array.from({ length: 11 }, (_, index) => ({
+          item_id: `item-${index + 1}`,
+          name: `Dish ${index + 1}`,
+          quantity: 1
+        })),
+        total: { unit_amount: 1200 }
+      });
+    }
+  });
+  t.after(async () => {
+    await mcpHandler.close();
+    store.close();
+  });
+
+  const orderUuids = ["order-2", "missing-order", "order-1"];
+  const { body } = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { order_uuids: [...orderUuids, "order-2"] }
+  });
+  assert.equal(body.result.isError, undefined);
+  const history = body.result.structuredContent;
+  assert.equal(history.kind, "order_list");
+  assert.deepEqual(history.orders.map((order) => order.order_uuid), ["order-2", "order-1"]);
+  assert.equal(history.orders[0].pricing.total, 12);
+  assert.equal(history.orders[0].items.length, 11);
+  assert.equal(history.receipt_errors.length, 1);
+  assert.equal(history.receipt_errors[0].order_uuid, "missing-order");
+  assert.equal(history.receipt_errors[0].code, "ORDER_NOT_FOUND");
+  assert.deepEqual(calls.map((args) => args.join(" ")).sort(), orderUuids.map(
+    (orderUuid) => `order receipt --order-uuid ${orderUuid}`
+  ).sort());
 });
 
 test("every emitted identifier is accepted by its consuming tool", async () => {
@@ -833,6 +1002,7 @@ test("every emitted identifier is accepted by its consuming tool", async () => {
     remove_cart_item: ["cart_uuid", "cart_item_id"],
     show_cart: ["cart_uuid"],
     create_checkout_link: ["cart_uuid"],
+    list_orders: ["max", "days", "offset", "store", "summary", "order_uuids"],
     preview_order: [
       "cart_uuid",
       "scheduled_time",

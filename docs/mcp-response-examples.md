@@ -99,7 +99,7 @@ The wire contract has one value per fact:
 | `cart_list` | `carts` and optional `truncation` |
 | `cart_mutation` | Required `cart_uuid` and optional `message` |
 | `checkout_link` | Cart ID and upstream `checkout_url` |
-| `order_list` | Orders, per-order item truncation, and optional top-level truncation |
+| `order_list` | Orders or compact order references, optional `next_offset`, truncation, and batch `receipt_errors` |
 | `order_preview` | Current quote, pricing, ETA, optional tip/work data, and required `submit_context` |
 | `receipt` | Final order and pricing |
 | `reorder` | Hydrated new cart, source total before tip when available, and any item, quantity, or modifier differences |
@@ -513,6 +513,48 @@ Provide exactly one of `replacement_cart_item_id` or
 `confirm_delete_without_replacement: true`. Never use the deletion confirmation
 to bypass replacement proof. If the mutation or hydration result is unknown,
 follow the returned one-time `show_cart` recovery and do not retry the removal.
+
+## Order history and receipts
+
+Call `list_orders` with `{"store":"Example Pizza","summary":true,"max":2}` to
+search for a store by name. `store` accepts a case-insensitive name substring
+or an exact store ID. The server fetches up to the latest 100 orders in the
+requested date window, then filters by store before slicing the page.
+
+This example shows the `structuredContent` for a page with another match
+available.
+
+```json
+{
+  "schema": "doordash-cli",
+  "version": 1,
+  "kind": "order_list",
+  "orders": [
+    {
+      "order_uuid": "order-789",
+      "store": {"store_id": "928163", "name": "Example Pizza"}
+    },
+    {
+      "order_uuid": "order-788",
+      "store": {"store_id": "928163", "name": "Example Pizza"}
+    }
+  ],
+  "next_offset": 2
+}
+```
+
+Pass `{"store":"Example Pizza","summary":true,"max":2,"offset":2}` for the next
+page. Keep the search arguments the same and use the `next_offset` returned by
+each response. For unfiltered pages of 10, the server requests up to 11 then
+21 orders from the CLI, using the extra record to confirm another page and
+returning at most 10. The CLI can supply up to 100 orders from a date window of
+up to 365 days. New orders can shift the offsets between requests.
+
+Use `get_receipt` with `{"order_uuid":"order-789"}` for one receipt. For a batch,
+call `list_orders` with `{"order_uuids":["order-789","order-788"]}` and omit the
+history arguments. Supply up to 10 distinct IDs. Each ID uses one direct CLI
+receipt lookup. Successful lookups appear in `orders` with their itemized
+details. `receipt_errors` identifies any IDs whose lookup failed.
 
 ## Order preview
 

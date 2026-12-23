@@ -2,6 +2,7 @@ import * as z from "zod/v4";
 
 export const RESPONSE_SCHEMA = "doordash-cli";
 export const RESPONSE_SCHEMA_VERSION = 1;
+export const ORDER_HISTORY_LIMIT = 100;
 
 const optionalString = z.string().optional();
 const optionalNumber = z.number().finite().optional();
@@ -158,6 +159,12 @@ const contractErrorSchema = z.object({
     .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
     .optional()
 });
+
+const orderListMetadata = {
+  truncation: truncationSchema.optional(),
+  next_offset: z.number().int().min(1).max(ORDER_HISTORY_LIMIT - 1).optional(),
+  receipt_errors: z.array(contractErrorSchema.extend({ order_uuid: z.string() })).optional()
+};
 
 function cardSchema(kind, fields) {
   return z.object({
@@ -2731,7 +2738,7 @@ function checkoutProject(data) {
   );
 }
 
-function orderListProject(data, { orderLimit = 25 } = {}) {
+function orderListProject(data) {
   const source = asObject(data);
   if (!source || !Array.isArray(source.orders)) {
     throw new UpstreamSchemaError(
@@ -2739,12 +2746,30 @@ function orderListProject(data, { orderLimit = 25 } = {}) {
     );
   }
   assertObjectArray(source.orders, "order-history response");
+  const { max = ORDER_HISTORY_LIMIT, offset = 0, store, summary } =
+    source.mcp_order_history ?? {};
   const normalizedOrders = source.orders
-    .slice(0, orderLimit)
-    .map((entry) => normalizeOrder(entry, { itemLimit: 10 }));
-  const orders = normalizedOrders.filter((order) => order.order_uuid);
+    .slice(0, ORDER_HISTORY_LIMIT)
+    .map((entry) => normalizeOrder(entry, { itemLimit: summary ? 0 : 10 }));
+  const usableOrders = normalizedOrders.filter((order) => order.order_uuid);
+  const storeName = store?.toLowerCase();
+  const matches = store
+    ? usableOrders.filter((order) => order.store?.store_id === store ||
+      order.store?.name?.toLowerCase().includes(storeName))
+    : usableOrders;
+  const end = offset + max;
+  const page = matches.slice(offset, end);
+  const orders = summary
+    ? page.map((order) => compactRecord([
+        ["order_uuid", order.order_uuid],
+        ["store", nonEmptyRecord(compactRecord([
+          ["store_id", order.store?.store_id],
+          ["name", order.store?.name]
+        ]))]
+      ]))
+    : page;
   const warnings = warningList(source.warning);
-  if (orders.length !== normalizedOrders.length) {
+  if (usableOrders.length !== normalizedOrders.length) {
     warnings.push("Orders without order_uuid were omitted.");
   }
   const omittedItems = orders.reduce(
@@ -2760,10 +2785,11 @@ function orderListProject(data, { orderLimit = 25 } = {}) {
     "order_list",
     compactRecord([
       ["orders", orders],
+      ["next_offset", end < matches.length ? end : undefined],
       [
         "truncation",
         truncation(
-          source.orders.length,
+          source.orders.length - usableOrders.length + orders.length,
           orders.length,
           booleanValue(source.truncated, source.page_full) === true
         )
@@ -3373,7 +3399,7 @@ const schemaByKind = {
         order_uuid: z.string()
       })
     ),
-    truncation: truncationSchema.optional()
+    ...orderListMetadata
   }),
   order_preview: cardSchema("order_preview", {
     ...orderFields,
@@ -3624,8 +3650,10 @@ function publicSuccessFields(kind) {
       };
     case "order_list":
       return {
-        orders: z.array(publicOrderReferenceSchema),
-        truncation: truncationSchema.optional()
+        orders: z.array(publicOrderReferenceSchema.extend({
+          store: z.looseObject({ store_id: optionalString, name: optionalString }).optional()
+        })),
+        ...orderListMetadata
       };
     case "order_preview":
       return {
@@ -3719,11 +3747,6 @@ export const contracts = {
     cardSchema("order_submit", orderFields)
   )
 };
-
-const orderHistoryRecoveryContract = defineContract(
-  "order_list",
-  (data) => orderListProject(data, { orderLimit: 100 })
-);
 
 const toolContracts = {
   doordash_auth: contracts.credentials,
@@ -4042,7 +4065,32 @@ export function projectWithContract(contract, data) {
 }
 
 export function projectOrderHistoryForRecovery(data) {
-  return projectWithContract(orderHistoryRecoveryContract, data);
+  return projectWithContract(contracts.orderList, data);
+}
+
+export function toOrderReceiptBatchResult(receipts) {
+  const orders = [];
+  const errors = [];
+  const warnings = [];
+  for (const { orderUuid, result } of receipts) {
+    const { schema, version, kind, error, warnings: receiptWarnings, ...order } =
+      result.structuredContent;
+    if (error) {
+      errors.push({ order_uuid: orderUuid, ...error });
+    } else {
+      orders.push(order);
+      for (const warning of receiptWarnings ?? []) {
+        warnings.push(`${orderUuid}: ${warning}`);
+      }
+    }
+  }
+  const value = card("order_list", {
+    orders,
+    ...(errors.length ? { receipt_errors: errors } : {})
+  }, warnings);
+  return toToolResult(validateResponse(contracts.orderList, value), {
+    isError: orders.length === 0
+  });
 }
 
 function dollarText(value) {
@@ -4213,8 +4261,16 @@ export function summarizeResponse(value) {
       return value.message || "DoorDash cart updated.";
     case "checkout_link":
       return `DoorDash checkout: ${value.checkout_url}`;
-    case "order_list":
-      return `${plural(value.orders.length, "DoorDash order")} in history.`;
+    case "order_list": {
+      const next = value.next_offset === undefined
+        ? ""
+        : ` For the next page, call list_orders with offset ${value.next_offset} and the same max, days, store, and summary.`;
+      const failures = value.receipt_errors?.length;
+      const errors = failures
+        ? ` ${plural(failures, "requested receipt")} unavailable. See receipt_errors.`
+        : "";
+      return `${plural(value.orders.length, "DoorDash order")} in history.${next}${errors}`;
+    }
     case "order_preview": {
       const total = dollarText(value.pricing?.total_before_tip);
       const payment = value.submit_context.budget_id

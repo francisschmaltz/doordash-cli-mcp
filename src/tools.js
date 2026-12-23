@@ -19,7 +19,9 @@ import {
 } from "./command-args.js";
 import { hasPurchaseAccess } from "./auth.js";
 import {
-  publicOutputSchemaForTool
+  ORDER_HISTORY_LIMIT,
+  publicOutputSchemaForTool,
+  toOrderReceiptBatchResult
 } from "./response-contract.js";
 
 const idSchema = z.string().min(1).max(128);
@@ -454,6 +456,12 @@ function annotations({
 
 export function registerDoorDashTools(server, context) {
   const { formatInstructions } = context;
+  function readReceipt(orderUuid) {
+    return context.invoke(receiptArgs({ orderUuid }), {
+      transform: (data) => ({ ...data, mcp_order_uuid: orderUuid })
+    });
+  }
+
   function register(name, config, handler) {
     return server.registerTool(
       name,
@@ -868,14 +876,40 @@ export function registerDoorDashTools(server, context) {
     {
       title: "List DoorDash Orders",
       description:
-        "Return up to 25 recent orders with 10 item lines each. For a reorder, pass the matching order_uuid to reorder, which checks the receipt itself. Use get_receipt when you need more detail.",
+        `Find orders among the ${ORDER_HISTORY_LIMIT} most recent in the requested date range. Use store and summary for a compact search, then reuse the filters with next_offset to get another page. Use order_uuids alone to fetch itemized receipts for specific orders. For a reorder, pass the matching order_uuid to reorder.`,
       inputSchema: canonicalObject({
-        max: z.number().int().min(1).max(25).default(10),
-        days: z.number().int().min(0).max(365).default(90)
+        max: z.number().int().min(1).max(ORDER_HISTORY_LIMIT).default(10)
+          .describe("Number of orders per history page."),
+        days: z.number().int().min(0).max(365).default(90),
+        offset: z.number().int().min(0).max(ORDER_HISTORY_LIMIT - 1).default(0)
+          .describe("Number of matching orders to skip. Copy next_offset for the next page."),
+        store: z.string().trim().min(1).max(200).optional()
+          .describe("Match an exact store ID or part of a store name, ignoring name case."),
+        summary: z.boolean().default(false)
+          .describe("Return only the order UUID and the store ID and name when available."),
+        order_uuids: z.array(idSchema).min(1).max(10).optional()
+          .describe("Fetch detailed receipts directly for up to 10 distinct order UUIDs.")
+      }).refine((input) => !input.order_uuids || (
+        !input.store && !input.summary && input.offset === 0 &&
+        input.max === 10 && input.days === 90
+      ), {
+        error: "Use order_uuids without changing the history filters or paging options."
       }),
       annotations: annotations({ readOnly: true })
     },
-    async (input) => context.invoke(listOrdersArgs(input))
+    async ({ max, days, offset, store, summary, order_uuids }) => {
+      if (order_uuids) {
+        const receipts = await Promise.all([...new Set(order_uuids)].map(async (orderUuid) => ({
+          orderUuid,
+          result: await readReceipt(orderUuid)
+        })));
+        return toOrderReceiptBatchResult(receipts);
+      }
+      const fetchLimit = store ? ORDER_HISTORY_LIMIT : Math.min(ORDER_HISTORY_LIMIT, offset + max + 1);
+      return context.invoke(listOrdersArgs({ max: fetchLimit, days }), {
+        transform: (data) => ({ ...data, mcp_order_history: { max, offset, store, summary } })
+      });
+    }
   );
 
   register(
@@ -905,15 +939,7 @@ export function registerDoorDashTools(server, context) {
       inputSchema: orderReferenceSchema(),
       annotations: annotations({ readOnly: true })
     },
-    async (input) => {
-      const orderUuid = orderUuidFromInput(input);
-      return context.invoke(receiptArgs({ orderUuid }), {
-        transform: (data) => ({
-          ...data,
-          mcp_order_uuid: orderUuid
-        })
-      });
-    }
+    async (input) => readReceipt(orderUuidFromInput(input))
   );
 
   register(

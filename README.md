@@ -359,9 +359,23 @@ requires `group_cart: true` and cannot be used while extending `cart_uuid`.
 - `order_status`
 - `order_submit` — permission-gated
 
-`list_orders` returns at most 25 orders with 10 item lines each and marks
-omitted lines with `items_truncation`; call `get_receipt` for one order's
-itemized detail.
+`list_orders` defaults to 10 orders from the past 90 days. Set `summary: true`
+to return only `order_uuid`, `store.store_id`, and `store.name` when available.
+Set `store` to an exact store ID or part of a store name. Name matching ignores
+case. A regular history entry includes up to 10 item lines and marks omissions
+with `items_truncation`.
+
+Use `max` for page size and `offset` for the zero-based starting position. If a
+response includes `next_offset`, pass it as `offset` with the same `max`, `days`,
+`store`, and `summary` values. New orders can shift these offsets between calls.
+History covers up to the 100 most recent orders from a window of up to 365 days.
+Store search checks that window before paging the matches.
+
+Call `get_receipt` with one `order_uuid` for itemized detail. For several
+receipts, call `list_orders` with `order_uuids` as its only argument. It accepts
+up to 10 distinct IDs and returns details in `orders` and individual lookup
+failures in `receipt_errors`.
+
 `reorder` first inspects the source order and active same-store carts. It
 refuses to merge into a nonempty cart, performs the upstream reorder exactly
 once, then hydrates the result with `show_cart` and reports item, quantity, and

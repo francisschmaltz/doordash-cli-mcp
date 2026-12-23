@@ -399,18 +399,18 @@ test("order history omits unusable orders and caps nested items", () => {
   );
 });
 
-test("public order history remains capped at 25 orders", () => {
+test("public order history is capped at the CLI's 100-order limit", () => {
   const projected = projectWithContract(contracts.orderList, {
-    orders: Array.from({ length: 30 }, (_, index) => ({
+    orders: Array.from({ length: 105 }, (_, index) => ({
       order_uuid: `order-${index + 1}`,
       status: "successful",
       items: []
     }))
   });
 
-  assert.equal(projected.orders.length, 25);
+  assert.equal(projected.orders.length, 100);
   assert.deepEqual(projected.truncation, {
-    returned: 25,
+    returned: 100,
     omitted: 5
   });
 });
