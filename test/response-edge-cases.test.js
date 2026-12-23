@@ -331,7 +331,6 @@ test("submit recognizes a nested terminal order status at app level", async () =
   };
   const { mcpHandler } = createTestApp({
     securityStore,
-    pollDelay: async () => {},
     runCli: async (args) => {
       if (args[0] === "order" && args[1] === "preview") {
         return cliResult(preview());

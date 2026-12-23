@@ -96,7 +96,8 @@ test("Open WebUI prefix appears in tool guidance and keeps MCP calls and recover
   const { body: listed } = await mcpRequest(mcpHandler, auth, "tools/list", {}, 2);
   const preview = listed.result.tools.find((tool) => tool.name === "preview_order");
   assert.match(preview.description, /dash_order_submit/);
-  assert.match(preview.description, /dash_list_payment_methods/);
+  assert.match(preview.description, /account default/i);
+  assert.doesNotMatch(preview.description, /list_payment_methods/);
   assert.ok(listed.result.tools.every(({ name }) => !name.startsWith("dash_")));
 
   const { body: called } = await mcpRequest(mcpHandler, auth, "tools/call", {
@@ -151,17 +152,16 @@ test("purchase tools appear only for tokens with the checkbox enabled", async ()
   );
   assert.equal(purchaseNames.includes("list_payment_methods"), true);
   assert.equal(purchaseNames.includes("order_submit"), true);
-  assert.match(
-    JSON.stringify(
-      purchaseList.body.result.tools.find(
-        (tool) => tool.name === "order_submit"
-      ).inputSchema
-    ),
-    /Only after list_payment_methods cannot identify the default/
-  );
-  const submitSchema = purchaseList.body.result.tools.find(
+  const submit = purchaseList.body.result.tools.find(
     (tool) => tool.name === "order_submit"
-  ).inputSchema;
+  );
+  assert.match(submit.description, /account_default/);
+  assert.doesNotMatch(submit.description, /list_payment_methods/);
+  const submitSchema = submit.inputSchema;
+  assert.match(
+    JSON.stringify(submitSchema),
+    /Use for personal payment when the user has approved the order and requested no other payment method/
+  );
   assert.match(submitSchema.properties.payment_confirmation.description, /Required OBJECT/);
   assert.match(submitSchema.properties.confirmation.description, /after the user approves/);
   for (const field of ["preview_token", "payment_confirmation", "confirmation", "apply_credits"]) {
@@ -252,7 +252,6 @@ test("required work expense details fail before the one-shot submit lock", async
   };
   const { mcpHandler } = createTestApp({
     securityStore: store,
-    pollDelay: async () => {},
     runCli: async (args) => {
       calls.push(args);
       if (args[0] === "order" && args[1] === "preview") {
@@ -384,14 +383,14 @@ test("discovery exposes no location override and documents the default address",
     assert.equal("lat" in tool.inputSchema.properties, false);
     assert.equal("lng" in tool.inputSchema.properties, false);
     assert.match(tool.description, /account-wide default/);
-    assert.match(tool.description, /[Ll]ocation overrides? (?:are|is) not accepted|does not accept a location override/);
+    assert.match(tool.description, /resolved automatically/);
   }
 
   await mcpHandler.close();
   store.close();
 });
 
-test("cart tools instruct callers to satisfy required options and return checkout", async () => {
+test("cart tools instruct callers to satisfy required options and request checkout links on demand", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
@@ -425,6 +424,8 @@ test("cart tools instruct callers to satisfy required options and return checkou
 
   assert.ok(addTool);
   assert.match(addTool.description, /complete requested batch once/);
+  assert.match(addTool.description, /from results you already have/);
+  assert.match(addTool.description, /server checks the items and cart/);
   assert.match(addTool.description, /exact item name/);
   assert.match(
     addTool.description,
@@ -435,7 +436,9 @@ test("cart tools instruct callers to satisfy required options and return checkou
   assert.match(addTool.description, /every required modifier group/);
   assert.match(addTool.description, /preflight error makes no cart change/);
   assert.match(addTool.description, /partial-add result.*never resend/);
-  assert.match(addTool.description, /Success normally returns checkout_url/);
+  assert.match(addTool.description, /matching cart, go to preview_order/);
+  assert.match(addTool.description, /create_checkout_link only when browser checkout is needed/);
+  assert.match(addTool.inputSchema.properties.cart_uuid.description, /server checks it/);
   assert.match(JSON.stringify(addTool.inputSchema), /"option_id"/);
   assert.ok(addTool.inputSchema.properties.items);
   assert.equal(addTool.inputSchema.properties.items.maxItems, 20);
@@ -1258,7 +1261,7 @@ test("delete_cart requires explicit confirmation before deleting", async () => {
   store.close();
 });
 
-test("add cart returns a checkout URL after adding fully selected items", async () => {
+test("add cart returns the cart and creates a browser checkout link only on demand", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
@@ -1365,21 +1368,15 @@ test("add cart returns a checkout URL after adding fully selected items", async 
   );
 
   assert.equal(response.body.result.isError, undefined);
-  assert.equal(
-    response.body.result.structuredContent.checkout_url,
-    "https://www.doordash.test/checkout/cart-1"
-  );
-  assert.match(
-    response.body.result.content[0].text,
-    /Checkout: https:\/\/www\.doordash\.test\/checkout\/cart-1/
-  );
+  const cart = response.body.result.structuredContent;
+  assert.equal(cart.cart_uuid, "cart-1");
+  assert.equal(cart.checkout_url, undefined);
   assert.deepEqual(
     calls.map((args) => args.slice(0, 2)),
     [
       ["restaurant-item-details", "--store-id"],
       ["cart", "list"],
-      ["cart", "add-items"],
-      ["order", "checkout-url"]
+      ["cart", "add-items"]
     ]
   );
   const addCall = calls.find(
@@ -1396,6 +1393,22 @@ test("add cart returns a checkout URL after adding fully selected items", async 
     requestedItems[0].nested_options[1].name,
     "Rotisserie Chicken"
   );
+
+  const checkout = await mcpRequest(
+    mcpHandler,
+    authInfo(store, token.token),
+    "tools/call",
+    { name: "create_checkout_link", arguments: { cart_uuid: cart.cart_uuid } },
+    2
+  );
+  assert.equal(checkout.body.result.isError, undefined);
+  assert.equal(
+    checkout.body.result.structuredContent.checkout_url,
+    "https://www.doordash.test/checkout/cart-1"
+  );
+  assert.deepEqual(calls.slice(3), [
+    ["order", "checkout-url", "--cart-uuid", cart.cart_uuid]
+  ]);
 
   await mcpHandler.close();
   store.close();
@@ -1475,12 +1488,6 @@ test("add cart preflights variants and sends one complete DoorDash batch", async
           }
         });
       }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-ramen",
-          checkout_url: "https://www.doordash.test/checkout/cart-ramen"
-        });
-      }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
@@ -1550,8 +1557,8 @@ test("add cart preflights variants and sends one complete DoorDash batch", async
     ]
   );
   assert.equal(
-    response.body.result.structuredContent.checkout_url,
-    "https://www.doordash.test/checkout/cart-ramen"
+    response.body.result.structuredContent.cart_uuid,
+    "cart-ramen"
   );
 
   await mcpHandler.close();
@@ -1635,13 +1642,6 @@ test("partial cart errors preserve every candidate variant when DoorDash omits v
               error_message: "DoorDash could not add this line."
             }
           ]
-        });
-      }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-ambiguous",
-          checkout_url:
-            "https://www.doordash.test/checkout/cart-ambiguous"
         });
       }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
@@ -2490,15 +2490,17 @@ test("nested requested options require the complete parent selection path", asyn
   store.close();
 });
 
-test("add cart preserves successful items when checkout link creation fails", async () => {
+test("an on-demand checkout link failure does not repeat a successful add", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
     allowPurchases: false
   });
+  const calls = [];
   const { mcpHandler } = createTestApp({
     securityStore: store,
     runCli: async (args) => {
+      calls.push(args);
       if (args[0] === "store-details") {
         return cliResult({
           store: { store_id: "store-1", business_vertical_id: 1 }
@@ -2564,9 +2566,26 @@ test("add cart preserves successful items when checkout link creation fails", as
     response.body.result.structuredContent.checkout_url,
     undefined
   );
+  assert.equal(
+    calls.some(([command, action]) => command === "order" && action === "checkout-url"),
+    false
+  );
+
+  const checkout = await mcpRequest(
+    mcpHandler,
+    authInfo(store, token.token),
+    "tools/call",
+    { name: "create_checkout_link", arguments: { cart_uuid: "cart-1" } },
+    2
+  );
+  assert.equal(checkout.body.result.isError, true);
   assert.match(
-    response.body.result.structuredContent.warnings[0],
-    /create_checkout_link/
+    checkout.body.result.structuredContent.error.message,
+    /Checkout link unavailable/
+  );
+  assert.equal(
+    calls.filter(([command, action]) => command === "cart" && action === "add-items").length,
+    1
   );
 
   await mcpHandler.close();
@@ -2740,6 +2759,10 @@ test("add cart refuses to duplicate an active same-store cart", async () => {
     response.body.result.structuredContent.error.message,
     /cart-existing/
   );
+  assert.match(
+    response.body.result.structuredContent.error.message,
+    /For an order request, call preview_order to inspect and price this cart/
+  );
   assert.deepEqual(
     calls.map((args) => args.slice(0, 2)),
     [
@@ -2799,12 +2822,6 @@ test("add cart safely reuses an empty active same-store cart", async () => {
               }
             ]
           }
-        });
-      }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-empty",
-          checkout_url: "https://www.doordash.test/checkout/cart-empty"
         });
       }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
@@ -2891,13 +2908,6 @@ test("concurrent add_cart_items calls cannot duplicate one cart write", async ()
               }
             ]
           }
-        });
-      }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-concurrent",
-          checkout_url:
-            "https://www.doordash.test/checkout/cart-concurrent"
         });
       }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
@@ -3515,7 +3525,6 @@ test("preview submit_context hands canonical dollars and flags to order_submit",
   };
   const { mcpHandler } = createTestApp({
     securityStore: store,
-    pollDelay: async () => {},
     runCli: async (args) => {
       calls.push(args);
       if (args[0] === "order" && args[1] === "preview") {
@@ -3925,7 +3934,7 @@ test("order_submit requires explicit acknowledgement for PIN handoff", async () 
   store.close();
 });
 
-test("submit revalidates quote and card, records the attempt, and polls status", async () => {
+test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Purchase",
@@ -3934,7 +3943,6 @@ test("submit revalidates quote and card, records the attempt, and polls status",
   const calls = [];
   const { mcpHandler } = createTestApp({
     securityStore: store,
-    pollDelay: async () => {},
     runCli: async (args, options) => {
       calls.push({ args, options });
       if (args[0] === "order" && args[1] === "preview") {
@@ -3972,19 +3980,26 @@ test("submit revalidates quote and card, records the attempt, and polls status",
         });
       }
       if (args[0] === "payment-method") {
-        return cliResult({
-          default_payment_method_id: "pm-1",
-          cards: [
-            {
-              payment_method_id: "pm-1",
-              provider_payment_method_id: "provider-secret",
-              brand: "Visa",
-              last4: "4242",
-              exp_month: 12,
-              exp_year: 2030
-            }
-          ]
-        });
+        return {
+          data: {
+            payment_methods: [
+              {
+                card_id: "opaque-other-card-id",
+                display_name: "Mastercard ending in 1234",
+                payment_method_type: "mastercard",
+                is_default: false,
+                is_expired: false
+              },
+              {
+                card_id: "opaque-default-card-id",
+                display_name: "Visa ending in 4242",
+                payment_method_type: "visa",
+                is_default: true,
+                is_expired: false
+              }
+            ]
+          }
+        };
       }
       if (args[0] === "order" && args[1] === "submit") {
         return cliResult({
@@ -4022,6 +4037,21 @@ test("submit revalidates quote and card, records the attempt, and polls status",
   );
   const previewToken =
     preview.body.result.structuredContent.submit_context.preview_token;
+  const { body: paymentList } = await mcpRequest(
+    mcpHandler,
+    auth,
+    "tools/call",
+    { name: "list_payment_methods", arguments: {} },
+    2
+  );
+  assert.equal(paymentList.result?.isError, undefined, JSON.stringify(paymentList));
+  assert.deepEqual(paymentList.result.structuredContent.cards, [
+    { brand: "Mastercard", last4: "1234", is_default: false },
+    { brand: "Visa", last4: "4242", is_default: true }
+  ]);
+  assert.match(paymentList.result.content[0].text, /Default: Visa ending in 4242/);
+  assert.doesNotMatch(JSON.stringify(paymentList.result), /opaque-.*-card-id/);
+
   const response = await mcpRequest(
     mcpHandler,
     auth,
@@ -4047,7 +4077,8 @@ test("submit revalidates quote and card, records the attempt, and polls status",
         applyCredits: true,
         pinHandoffRequired: false
       }
-    }
+    },
+    3
   );
 
   assert.equal(
@@ -4094,6 +4125,7 @@ test("submit revalidates quote and card, records the attempt, and polls status",
     calls.map((call) => call.args.slice(0, 2).join(" ")),
     [
       "order preview",
+      "payment-method list",
       "order preview",
       "payment-method list",
       "order submit",
@@ -4133,7 +4165,7 @@ test("submit revalidates quote and card, records the attempt, and polls status",
         pinHandoffRequired: false
       }
     },
-    2
+    4
   );
   assert.equal(duplicate.body.result.isError, true);
   assert.match(

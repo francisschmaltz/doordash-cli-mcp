@@ -1333,7 +1333,7 @@ function normalizePricing(value, { tipCents } = {}) {
       : moneyFromCents(tipCents);
   const totalBeforeTip = money(
     first(source.total_before_tip, source.net_total_before_tip)
-  );
+  ) ?? findExactPricingLine(lines, ["total before tip", "net total before tip"]);
   const explicitTotal = money(
     first(source.final_total, source.grand_total, source.total)
   ) ??
@@ -3055,7 +3055,12 @@ function reorderProject(data) {
       "DoorDash reorder response did not contain the new cart_uuid. The outcome is unknown."
     );
   }
-  return card("reorder", cartData);
+  return card("reorder", {
+    ...cartData,
+    ...compactRecord([
+      ["source_total_before_tip", numberValue(source.source_total_before_tip)]
+    ])
+  });
 }
 
 function orderStatusProject(data) {
@@ -3172,27 +3177,31 @@ function addressesProject(data) {
 
 function paymentMethodsProject(data) {
   const source = asObject(data);
-  if (!source || !Array.isArray(source.cards)) {
+  const methods = source?.payment_methods ?? source?.cards;
+  if (!Array.isArray(methods)) {
     throw new UpstreamSchemaError(
       "DoorDash returned an invalid payment-method response."
     );
   }
-  assertObjectArray(source.cards, "payment-method response");
+  assertObjectArray(methods, "payment-method response");
   const defaultId = idValue(source.default_payment_method_id);
-  const normalizedCards = source.cards.map((card) =>
-    compactRecord([
-      ["brand", stringValue(card.brand)],
-      ["last4", stringValue(card.last4)],
+  const normalizedCards = methods.map((card) => {
+    const maskedCard = stringValue(card.display_name)?.match(
+      /^([^\d\r\n]+) ending in (\d{4})$/i
+    );
+    return compactRecord([
+      ["brand", stringValue(card.brand, maskedCard?.[1])],
+      ["last4", stringValue(card.last4, maskedCard?.[2])],
       ["exp_month", numberValue(card.exp_month)],
       ["exp_year", numberValue(card.exp_year)],
       [
         "is_default",
         defaultId
-          ? idValue(card.payment_method_id) === defaultId
+          ? idValue(card.payment_method_id, card.card_id) === defaultId
           : booleanValue(card.is_default)
       ]
-    ])
-  );
+    ]);
+  });
   const cards = normalizedCards.filter((card) => card.brand && card.last4);
   const warnings = warningList(source.warning);
   if (cards.length !== normalizedCards.length) {
@@ -3381,7 +3390,8 @@ const schemaByKind = {
   }),
   reorder: cardSchema("reorder", {
     ...cartFields,
-    cart_uuid: z.string()
+    cart_uuid: z.string(),
+    source_total_before_tip: optionalNumber
   }),
   order_status: cardSchema("order_status", orderFields),
   payment_methods: cardSchema("payment_methods", {
@@ -3645,7 +3655,10 @@ function publicSuccessFields(kind) {
         menu_id: optionalString,
         items: z.array(publicCartItemSchema),
         items_truncation: truncationSchema.optional(),
-        fulfillment: z.enum(["delivery", "pickup"]).optional()
+        fulfillment: z.enum(["delivery", "pickup"]).optional(),
+        source_total_before_tip: optionalNumber.describe(
+          "Previous receipt total before tip in dollars, when available."
+        )
       };
     case "order_status":
       return {
@@ -4161,7 +4174,7 @@ export function summarizeResponse(value) {
       return `${value.error.code}: ${value.error.message}${renewal}`;
     }
     const next = value.error.recovery_tool
-      ? ` Next: call ${value.error.recovery_tool} once with ${JSON.stringify(value.error.recovery_arguments || {})}.`
+      ? ` ${value.error.code === "ACTIVE_CART_EXISTS" ? "For cart-only inspection, call" : "Next: call"} ${value.error.recovery_tool} once with ${JSON.stringify(value.error.recovery_arguments || {})}.`
       : "";
     return `${value.error.code}: ${value.error.message} Do not retry the unchanged call.${next}`;
   }
@@ -4206,18 +4219,20 @@ export function summarizeResponse(value) {
       const total = dollarText(value.pricing?.total_before_tip);
       const payment = value.submit_context.budget_id
         ? "Use payment_confirmation: {type: \"work_budget\", name} with the confirmed selected budget's name; copy work_benefits.team_id and the selected budget's team_account_id when present, and ask for any required expense details."
-        : "Before asking for final approval, call list_payment_methods with {} and show the default card alongside this order and tip. After the user accepts it, use payment_confirmation: {type: \"card\", brand, last4} with that card's copied values.";
+        : "For personal payment, use payment_confirmation: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} unless the user requested another payment method.";
       const pin = value.submit_context.pin_handoff_required
-        ? " Ask the user to accept handing the PIN to the Dasher, then add pin_handoff_acknowledged: true."
+        ? " Include acceptance of handing the delivery PIN to the Dasher with any other questions, then add pin_handoff_acknowledged: true after approval."
         : "";
-      return `DoorDash order preview${value.store?.name ? ` from ${value.store.name}` : ""}: ${plural(value.items.length, "item")}${total ? `, ${total} before tip` : ""}${value.delivery_time ? `, ${value.delivery_time}` : ""}. To submit, copy ALL submit_context fields unchanged, including preview_token and apply_credits. Add the user's tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. ${payment}${pin} Do not submit until the user confirms the order, tip, and payment; do not repeat unchanged failed calls.`;
+      return `DoorDash order preview${value.store?.name ? ` from ${value.store.name}` : ""}: ${plural(value.items.length, "item")}${total ? `, ${total} before tip` : ""}${value.delivery_time ? `, ${value.delivery_time}` : ""}. A direct request to place or reorder with a stated tip is approval when the preview matches. Ask once about any missing choices, item or modifier changes, a substantial price change, an unverifiable reorder price, an exceeded price limit, or an unexpected address or fulfillment. To submit, copy ALL submit_context fields unchanged, including preview_token and apply_credits. Add the user's tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. ${payment}${pin} Do not repeat unchanged failed calls.`;
     }
     case "receipt": {
       const total = dollarText(value.pricing?.total);
       return `DoorDash receipt${value.store?.name ? ` from ${value.store.name}` : ""}${total ? `: ${total}` : ""}.`;
     }
-    case "reorder":
-      return `Reordered into DoorDash cart${value.cart_uuid ? ` ${value.cart_uuid}` : ""}.`;
+    case "reorder": {
+      const previousTotal = dollarText(value.source_total_before_tip);
+      return `Reordered into DoorDash cart${value.cart_uuid ? ` ${value.cart_uuid}` : ""}.${previousTotal ? ` Previous total before tip was ${previousTotal}.` : ""} For a request to place the order, go straight to preview_order.`;
+    }
     case "order_status":
       return `DoorDash order${value.order_uuid ? ` ${value.order_uuid}` : ""}: ${value.status}${
         value.tracking_url
@@ -4237,11 +4252,10 @@ export function summarizeResponse(value) {
     case "payment_methods": {
       const defaults = value.cards.filter((card) => card.is_default === true);
       if (defaults.length !== 1) {
-        return `${plural(value.cards.length, "masked DoorDash card")}. No unique default card was identified. Offer create_checkout_link; use account_default only if the user explicitly accepts the unseen account default after that offer.`;
+        return `${plural(value.cards.length, "masked DoorDash card")}. No unique default card was identified.`;
       }
       const { brand, last4 } = defaults[0];
-      const payment = JSON.stringify({ type: "card", brand, last4 });
-      return `${plural(value.cards.length, "masked DoorDash card")}. Default: ${brand} ending in ${last4}. Show this card with the order and tip for user approval; afterward copy payment_confirmation: ${payment} into order_submit. Copy ALL preview submit_context fields and add the confirmed tip, tip_confirmed: true, and confirmation: \"PLACE ORDER\".`;
+      return `${plural(value.cards.length, "masked DoorDash card")}. Default: ${brand} ending in ${last4}.`;
     }
     default:
       return "DoorDash request completed.";

@@ -295,7 +295,7 @@ const previewOptionsSchema = {
   budget_id: idSchema
     .optional()
     .describe(
-      "Work payment uses two previews: first omit budget_id to list eligible budgets, then call preview_order again with the chosen budget_id."
+      "For work payment, pass the chosen budget_id when known. Omit it on the first preview if you need to list eligible budgets."
     ),
   apply_credits: z.boolean().default(true)
 };
@@ -591,7 +591,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Find Nearby DoorDash Stores",
       description:
-        "Discover non-restaurant stores using the account-wide default address. Choose grocery, alcohol, convenience, pets, or retail; nv means all non-restaurant types. Location overrides are not accepted.",
+        "Discover non-restaurant stores using the account-wide default address, resolved automatically. Choose grocery, alcohol, convenience, pets, or retail; nv means all non-restaurant types.",
       inputSchema: canonicalObject({
         vertical: verticalSchema,
         max: z.number().int().min(1).max(100).default(25)
@@ -607,7 +607,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Get DoorDash Item Details",
       description:
-        "Return current pricing and option_id values. IDs prefixed i_ and bare IDs paired with a restaurant menu_id use restaurant modifiers; other IDs use retail lookup. An omitted menu_id stays omitted. Use option_queries for compact matching paths.",
+        "Look up missing item, pricing, or option details. IDs prefixed i_ and bare IDs paired with a restaurant menu_id use restaurant modifiers; other IDs use retail lookup. An omitted menu_id stays omitted. Use option_queries for compact matching paths. add_cart_items verifies items when you already have the details it needs.",
       inputSchema: canonicalObject({
         store_id: idSchema.describe(
           "Copy store_id from the search, menu, or item-search result."
@@ -655,7 +655,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Search DoorDash Restaurants",
       description:
-        "Find nearby restaurants using the account-wide default saved DoorDash address. This tool always resolves that address through list_addresses and does not accept a location override.",
+        "Find nearby restaurants using the account-wide default saved DoorDash address, resolved automatically.",
       inputSchema: canonicalObject({
         query: z.string().min(1).max(500),
         limit: z.number().int().min(1).max(50).default(10)
@@ -687,13 +687,13 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Add DoorDash Cart Items",
       description:
-        "Add the complete requested batch once. Copy store_id, menu_id, item_id, and exact item name. Put choices in structured requested_options or nested_options; use option_id when a name is ambiguous and repeated choices with quantity. Satisfy every required modifier group. A preflight error makes no cart change; fix it, then retry once. A partial-add result may have written items; never resend. Success normally returns checkout_url.",
+        "Add the complete requested batch once. Copy store_id, menu_id, item_id, and exact item name from results you already have. The server checks the items and cart. Put choices in structured requested_options or nested_options; use option_id when a name is ambiguous and repeated choices with quantity. Satisfy every required modifier group. A preflight error makes no cart change; fix it, then retry once. A partial-add result may have written items; never resend. For a matching cart, go to preview_order. Call create_checkout_link only when browser checkout is needed.",
       inputSchema: cartInputSchema({
           store_id: idSchema.describe(
             "Copy store_id from get_menu, build_grocery_list, or get_item_details."
           ),
           menu_id: idSchema.describe(
-            "Copy menu_id from get_menu or build_grocery_list. For a retail search result, call get_item_details first."
+            "Copy a known menu_id. For a retail search result without one, get it from get_item_details."
           ),
           items: z
             .array(cartItemSchema)
@@ -704,7 +704,7 @@ export function registerDoorDashTools(server, context) {
             ),
           cart_uuid: idSchema
             .optional()
-            .describe("Cart to extend after show_cart inspection."),
+            .describe("Copy the known cart_uuid when extending a cart. The server checks it before adding items."),
           fulfillment: fulfillmentSchema
             .optional()
             .describe(
@@ -782,7 +782,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "List DoorDash Carts",
       description:
-        "List up to 25 active unsubmitted carts and 10 lines per cart, optionally filtered by store. add_cart_items checks automatically; use this only to inspect or recover, then call show_cart for one cart's expanded detail.",
+        "List up to 25 active unsubmitted carts and 10 lines per cart, optionally filtered by store. add_cart_items checks automatically; use this only to inspect or recover. Use show_cart when you need detail missing from the list.",
       inputSchema: canonicalObject({
         store_id: idSchema.optional().describe("Optional store_id filter.")
       }),
@@ -852,7 +852,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Create DoorDash Checkout Link",
       description:
-        "Create a browser checkout URL from cart_uuid without submitting or charging. The URL does not pin an address; DoorDash uses the account-wide default at checkout.",
+        "Create a browser checkout URL on demand when the user wants to check out in a browser or browser checkout is required. DoorDash uses the account-wide default address at browser checkout.",
       inputSchema: canonicalObject({
         cart_uuid: idSchema.describe(
           "Copy cart_uuid from a cart response."
@@ -868,7 +868,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "List DoorDash Orders",
       description:
-        "Return up to 25 recent orders with 10 item lines each. Use items_truncation and get_receipt for one order's detail.",
+        "Return up to 25 recent orders with 10 item lines each. For a reorder, pass the matching order_uuid to reorder, which checks the receipt itself. Use get_receipt when you need more detail.",
       inputSchema: canonicalObject({
         max: z.number().int().min(1).max(25).default(10),
         days: z.number().int().min(0).max(365).default(90)
@@ -883,7 +883,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Preview DoorDash Order",
       description:
-        "Return authoritative cart contents, pricing, address, ETA, tips, and work budgets. Copy ALL submit_context fields into order_submit. For personal payment, call list_payment_methods before asking the user to confirm the order, tip, and default card together. Submission also requires tip_confirmed: true, confirmation: \"PLACE ORDER\", and an object payment_confirmation. Passing fulfillment changes the cart mode.",
+        "Return authoritative cart contents, pricing, address, ETA, tips, and work budgets. A direct request to place or reorder with a stated tip is approval when the preview matches. Use the account default for personal payment unless the user requested another method. Ask once about missing choices or material differences. Copy ALL submit_context fields into order_submit. Passing fulfillment changes the cart mode.",
       inputSchema: canonicalObject({
           cart_uuid: idSchema.describe("Copy cart_uuid from a cart response."),
           ...previewOptionsSchema
@@ -921,7 +921,7 @@ export function registerDoorDashTools(server, context) {
     {
       title: "Reorder DoorDash Order",
       description:
-        "Safely create one cart from a past order using order_uuid from list_orders. The server inspects the source order and refuses to merge into a nonempty same-store cart, executes reorder once, then returns a verified hydrated cart and any item, quantity, or modifier differences. If hydration fails, call the returned show_cart recovery once; never reorder again to inspect the outcome.",
+        "Create one cart from a past order using order_uuid from list_orders. The server inspects the source order and refuses to merge into a nonempty same-store cart, executes reorder once, then returns a verified hydrated cart with any item, quantity, or modifier differences and source_total_before_tip when available. For an order request, go straight to preview_order and compare the item details and before-tip totals. Ask once about material differences or an unverifiable price. If hydration fails, use the returned show_cart recovery once.",
       inputSchema: orderReferenceSchema(),
       annotations: annotations({
         readOnly: false,
@@ -952,7 +952,7 @@ export function registerDoorDashTools(server, context) {
       {
         title: "List DoorDash Payment Cards",
         description:
-          "List masked saved cards. Before order confirmation, show the is_default card to the user. After they accept it, use payment_confirmation: {\"type\":\"card\",\"brand\":<copied brand>,\"last4\":<copied last4>} in order_submit. Never guess the default. Wallets and full card numbers are not available.",
+          "List masked saved cards when the user asks to see or verify them. Use is_default to identify the account default when DoorDash provides it.",
         inputSchema: canonicalObject({}),
         annotations: annotations({ readOnly: true })
       },
@@ -967,7 +967,7 @@ export function registerDoorDashTools(server, context) {
       {
         title: "Submit DoorDash Order",
         description:
-          "Place one confirmed cart. Copy ALL preview_order submit_context fields, including preview_token and apply_credits, then add tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. For personal payment, call list_payment_methods and get user confirmation of the is_default card; use {type: \"card\", brand, last4} with copied values. For work payment use {type: \"work_budget\", name} with the confirmed budget name. Validation failure submits nothing: fix ALL reported fields before another call; never repeat unchanged arguments. Never resubmit after a recorded submission attempt.",
+          "Place one approved cart. A direct request to place or reorder with a stated tip is approval when the preview matches. Ask only about missing choices or material differences, together in one message. Copy ALL preview_order submit_context fields, then add tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT. For personal payment use {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} unless the user requested another method. For work payment use {type: \"work_budget\", name} with the confirmed budget name. Report the returned status and check again only if the user asks for an update. Fix all validation errors before another call and never resubmit after a recorded submission attempt.",
         inputSchema: orderSubmitInputSchema({
           cart_uuid: idSchema.describe("Copy cart_uuid from preview_order."),
           preview_token: z
@@ -1003,7 +1003,7 @@ export function registerDoorDashTools(server, context) {
             ),
           tip_confirmed: z.literal(true, {
             error: "tip_confirmed must be true only after the user confirms the tip amount, including zero."
-          }).describe("Set true after the user confirms the tip amount, including zero."),
+          }).describe("Set true when the user states or accepts the tip amount, including zero."),
           payment_confirmation: z.union([
             z.strictObject({
               type: z.literal("card"),
@@ -1014,17 +1014,17 @@ export function registerDoorDashTools(server, context) {
               type: z.literal("account_default"),
               acknowledgement: z.literal("USE ACCOUNT DEFAULT")
             }).describe(
-              "Only after list_payment_methods cannot identify the default, browser checkout was offered, and the user explicitly accepts that unseen default."
+              "Use for personal payment when the user has approved the order and requested no other payment method."
             ),
             workBudgetConfirmationSchema
           ], {
-            error: "payment_confirmation must be an OBJECT: {type: \"card\", brand, last4} copied from list_payment_methods after the user confirms the default card; or {type: \"work_budget\", name} for the confirmed work budget. Use {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} only after the default cannot be identified, browser checkout was offered, and the user explicitly accepts the unseen default. \"PLACE ORDER\" belongs only in confirmation. No order was submitted; fix all reported fields and do not retry unchanged arguments."
+            error: "payment_confirmation must be an OBJECT: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} for approved personal orders without another payment request; {type: \"card\", brand, last4} when the user confirms the specific default card returned by list_payment_methods; or {type: \"work_budget\", name} for the confirmed work budget. \"PLACE ORDER\" belongs only in confirmation. No order was submitted; fix all reported fields and do not retry unchanged arguments."
           }).describe(
-            "Required OBJECT identifying the user's confirmed payment, never the string PLACE ORDER. Card: {type: \"card\", brand, last4} from list_payment_methods is_default card. Work: {type: \"work_budget\", name} from the selected eligible budget."
+            "Required OBJECT identifying the user's confirmed payment. Account default: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"}. Confirmed specific default card: {type: \"card\", brand, last4} from list_payment_methods. Work: {type: \"work_budget\", name} from the selected eligible budget."
           ),
           confirmation: z.literal("PLACE ORDER", {
             error: "confirmation is required and must equal \"PLACE ORDER\" after the user approves the order. No order was submitted; do not retry unchanged arguments."
-          }).describe("Set to PLACE ORDER only after the user approves this preview and payment."),
+          }).describe("Set to PLACE ORDER after the user approves the order. A direct request to place or reorder with a stated tip counts when the preview matches."),
           scheduled_time: z
             .string()
             .datetime({ offset: true })

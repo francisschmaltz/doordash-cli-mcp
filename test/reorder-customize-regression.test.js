@@ -303,6 +303,7 @@ test("reorder hydrates incomplete cart-list entries before mutation", async (t) 
     "ACTIVE_CART_EXISTS"
   );
   assert.match(response.result.content[0].text, /No reorder was attempted/);
+  assert.match(response.result.content[0].text, /call preview_order to inspect and price this cart/);
   assert.equal(
     calls.filter(
       (args) => args[0] === "order" && args[1] === "reorder"
@@ -490,12 +491,18 @@ test("reorder mutates once, hydrates the cart, and reports quantity drift", asyn
   const store = new SecurityStore({ databasePath: ":memory:" });
   const auth = authInfo(store);
   const calls = [];
+  const receipt = liveReceiptShape();
+  receipt.line_items = [
+    receipt.line_items[0],
+    { charge_id: "TIP", label: "Tip", final_money: { unit_amount: 200 } },
+    { charge_id: "TOTAL", label: "Total", final_money: { unit_amount: 1499 } }
+  ];
   const { mcpHandler } = createTestApp({
     securityStore: store,
     runCli: async (args) => {
       calls.push(args);
       if (args[0] === "order" && args[1] === "receipt") {
-        return cliResult(liveReceiptShape());
+        return cliResult(receipt);
       }
       if (args[0] === "cart" && args[1] === "list") {
         return cliResult({ carts: [] });
@@ -553,6 +560,7 @@ test("reorder mutates once, hydrates the cart, and reports quantity drift", asyn
   assert.equal(result.kind, "reorder");
   assert.equal(result.cart_uuid, "cart-new");
   assert.equal(result.menu_id, "menu-chicken");
+  assert.equal(result.source_total_before_tip, 12.99);
   assert.equal(result.items[0].menu_id, "menu-chicken");
   assert.equal(result.items[0].quantity, 2);
   assert.match(
@@ -1025,12 +1033,6 @@ test("order history hands one safe reorder into one customized cart add", async 
           }
         });
       }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-journey",
-          checkout_url: "https://www.doordash.test/checkout/cart-journey"
-        });
-      }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
@@ -1105,8 +1107,8 @@ test("order history hands one safe reorder into one customized cart add", async 
 
   assert.equal(added.result.isError, undefined);
   assert.equal(
-    added.result.structuredContent.checkout_url,
-    "https://www.doordash.test/checkout/cart-journey"
+    added.result.structuredContent.cart_uuid,
+    "cart-journey"
   );
   assert.equal(
     calls.filter(
@@ -1700,12 +1702,6 @@ test("bare nested options fall back to restaurant preflight", async (t) => {
           ]
         });
       }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-existing",
-          checkout_url: "https://www.doordash.test/checkout/cart-existing"
-        });
-      }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
@@ -1737,8 +1733,7 @@ test("bare nested options fall back to restaurant preflight", async (t) => {
     "cart",
     "store-details",
     "restaurant-item-details",
-    "cart",
-    "order"
+    "cart"
   ]);
   assert.equal(
     calls
@@ -1806,12 +1801,6 @@ test("numeric retail IDs stay on retail preflight", async (t) => {
           ]
         });
       }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-retail",
-          checkout_url: "https://www.doordash.test/checkout/cart-retail"
-        });
-      }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
@@ -1841,8 +1830,7 @@ test("numeric retail IDs stay on retail preflight", async (t) => {
     "cart",
     "store-details",
     "item-details",
-    "cart",
-    "order"
+    "cart"
   ]);
 });
 
@@ -2162,12 +2150,6 @@ test("Ranch ambiguity requires option_id and preserves quantity two", async (t) 
           }
         });
       }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-ranch",
-          checkout_url: "https://www.doordash.test/checkout/cart-ranch"
-        });
-      }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
@@ -2239,8 +2221,8 @@ test("Ranch ambiguity requires option_id and preserves quantity two", async (t) 
 
   assert.equal(resolved.result.isError, undefined);
   assert.equal(
-    resolved.result.structuredContent.checkout_url,
-    "https://www.doordash.test/checkout/cart-ranch"
+    resolved.result.structuredContent.cart_uuid,
+    "cart-ranch"
   );
   const addCalls = calls.filter(
     (args) => args[0] === "cart" && args[1] === "add-items"

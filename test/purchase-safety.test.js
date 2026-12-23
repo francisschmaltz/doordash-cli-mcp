@@ -7,7 +7,6 @@ import { MemorySecurityStore as SecurityStore } from "./helpers/memory-security-
 function createTestApp(options) {
   return createDoorDashApp({
     adminAccessToken: "test-admin-secret",
-    pollDelay: async () => {},
     ...options
   });
 }
@@ -166,7 +165,7 @@ function commandCount(calls, first, second) {
   ).length;
 }
 
-test("Open WebUI checkout errors explain every missing field before one corrected submission", async (t) => {
+test("Open WebUI validates personal checkout and reports pending after one status check", async (t) => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const auth = purchaseAuth(store);
   const calls = [];
@@ -179,16 +178,13 @@ test("Open WebUI checkout errors explain every missing field before one correcte
         return cliResult(previewResult({ cartUuid }));
       }
       if (args[0] === "payment-method") {
-        return cliResult({
-          default_payment_method_id: "card-default",
-          cards: [{ payment_method_id: "card-default", brand: "Visa", last4: "4242" }]
-        });
+        return cliResult({});
       }
       if (args[0] === "order" && args[1] === "submit") {
         return cliResult({ success: true, order_uuid: "order-webui-validation" });
       }
       if (args[0] === "order" && args[1] === "status") {
-        return cliResult({ order: { order_uuid: "order-webui-validation", status: "successful" } });
+        return cliResult({ order: { order_uuid: "order-webui-validation", status: "pending" } });
       }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
@@ -201,11 +197,14 @@ test("Open WebUI checkout errors explain every missing field before one correcte
   const preview = await mcpRequest(mcpHandler, auth, "preview_order", { cart_uuid: cartUuid });
   const context = preview.result.structuredContent.submit_context;
   assert.match(preview.result.content[0].text, /copy ALL submit_context fields unchanged, including preview_token and apply_credits/);
-  assert.match(preview.result.content[0].text, /Before asking for final approval, call list_payment_methods/);
+  assert.match(preview.result.content[0].text, /A direct request to place or reorder with a stated tip is approval when the preview matches/);
+  assert.match(preview.result.content[0].text, /Ask once about .*item or modifier changes, a substantial price/);
+  assert.match(preview.result.content[0].text, /payment_confirmation: \{type: "account_default", acknowledgement: "USE ACCOUNT DEFAULT"\} unless the user requested another payment method/);
+  assert.doesNotMatch(preview.result.content[0].text, /list_payment_methods|create_checkout_link/);
   assert.match(preview.result.content[0].text, /confirmation: "PLACE ORDER"/);
   assert.match(preview.result.content[0].text, /payment_confirmation as an OBJECT, never a string/);
 
-  const complete = personalSubmitArgs(context, { type: "card", brand: "Visa", last4: "4242" });
+  const complete = personalSubmitArgs(context);
   complete.tip = 6;
   const {
     payment_confirmation: _payment,
@@ -218,7 +217,8 @@ test("Open WebUI checkout errors explain every missing field before one correcte
     { args: firstAttempt, messages: [/payment_confirmation must be an OBJECT/, /confirmation is required/, /apply_credits is required/] },
     { args: { ...withoutToken, payment_confirmation: "PLACE ORDER" }, messages: [/preview_token is required/, /payment_confirmation must be an OBJECT/] },
     { args: { ...complete, payment_confirmation: "PLACE ORDER" }, messages: [/"PLACE ORDER" belongs only in confirmation/] },
-    { args: { ...complete, payment_confirmation: { type: "card", brand: "Visa" } }, messages: [/last4/, /list_payment_methods/] }
+    { args: { ...complete, payment_confirmation: { type: "card", brand: "Visa" } }, messages: [/last4/] },
+    { args: { ...complete, payment_confirmation: { type: "account_default" } }, messages: [/acknowledgement/, /USE ACCOUNT DEFAULT/] }
   ];
   const callsBeforeInvalid = calls.length;
   let id = 2;
@@ -235,20 +235,22 @@ test("Open WebUI checkout errors explain every missing field before one correcte
     assert.equal(store.getSubmissionAttempt(cartUuid), null);
   }
 
-  const payment = await mcpRequest(mcpHandler, auth, "list_payment_methods", {}, id++);
-  assert.match(payment.result.content[0].text, /Default: Visa ending in 4242/);
-  assert.match(payment.result.content[0].text, /payment_confirmation: \{"type":"card","brand":"Visa","last4":"4242"\}/);
-
   const submitted = await mcpRequest(mcpHandler, auth, "order_submit", complete, id++);
   assert.equal(submitted.result.isError, undefined);
   assert.equal(submitted.result.structuredContent.order_uuid, "order-webui-validation");
+  assert.equal(submitted.result.structuredContent.status, "pending");
+  assert.match(submitted.result.content[0].text, /pending/i);
   assert.equal(commandCount(calls, "order", "submit"), 1);
+  assert.equal(commandCount(calls, "order", "preview"), 2);
+  assert.equal(commandCount(calls, "order", "status"), 1);
   const submit = calls.find((args) => args[0] === "order" && args[1] === "submit");
   assert.equal(submit[submit.indexOf("--tip-cents") + 1], "600");
 
   const repeated = await mcpRequest(mcpHandler, auth, "order_submit", complete, id++);
   assert.equal(repeated.result.structuredContent.error.code, "SUBMISSION_ALREADY_ATTEMPTED");
   assert.equal(commandCount(calls, "order", "submit"), 1);
+  assert.equal(commandCount(calls, "order", "status"), 1);
+  assert.equal(commandCount(calls, "payment-method", "list"), 0);
 });
 
 test("empty submit outcome is unknown and its ledger entry blocks every repeat", async (t) => {
@@ -949,7 +951,7 @@ test("v025 failed status lookup is reported as verification failure, not fabrica
   const result = await mcpRequest(mcpHandler, auth, "order_submit", personalSubmitArgs(preview.result.structuredContent.submit_context), 2);
   assert.equal(result.result.isError, undefined);
   assert.match(result.result.structuredContent.warnings.join(" "), /status verification failed/);
-  assert.doesNotMatch(result.result.structuredContent.warnings.join(" "), /pending after five/);
+  assert.doesNotMatch(result.result.structuredContent.warnings.join(" "), /still pending/);
   assert.equal(store.getSubmissionAttempt("cart-status-failed").status, "accepted");
 });
 

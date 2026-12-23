@@ -249,11 +249,11 @@ test("recovery instructions contain executable tool arguments", () => {
   assert.deepEqual(contracts.cart.outputSchema.parse(failure), failure);
   assert.match(
     toToolResult(failure).content[0].text,
-    /Next: call show_cart once with \{"cart_uuid":"cart-9"\}\./
+    /For cart-only inspection, call show_cart once with \{"cart_uuid":"cart-9"\}\./
   );
 });
 
-test("checkout summaries preserve work payment and PIN requirements without guessing a default card", () => {
+test("checkout summaries preserve work payment and PIN requirements", () => {
   const preview = projectWithContract(contracts.orderPreview, fixtures.get(contracts.orderPreview));
   preview.submit_context.budget_id = "budget-work";
   preview.submit_context.pin_handoff_required = true;
@@ -261,8 +261,10 @@ test("checkout summaries preserve work payment and PIN requirements without gues
   assert.match(summary, /payment_confirmation: \{type: "work_budget", name\}/);
   assert.match(summary, /copy work_benefits.team_id/);
   assert.match(summary, /pin_handoff_acknowledged: true/);
-  assert.doesNotMatch(summary, /call list_payment_methods/);
+  assert.doesNotMatch(summary, /list_payment_methods|account_default/);
+});
 
+test("payment listings report whether DoorDash identified a unique default card", () => {
   for (const cards of [
     [],
     [{ brand: "Visa", last4: "4242", is_default: false }],
@@ -274,10 +276,15 @@ test("checkout summaries preserve work payment and PIN requirements without gues
     const payments = projectWithContract(contracts.paymentMethods, { cards });
     const message = toToolResult(payments).content[0].text;
     assert.match(message, /No unique default card was identified/);
-    assert.match(message, /Offer create_checkout_link/);
-    assert.match(message, /only if the user explicitly accepts the unseen account default/);
-    assert.doesNotMatch(message, /payment_confirmation: \{"type":"card"/);
+    assert.doesNotMatch(message, /create_checkout_link|account_default|payment_confirmation/);
   }
+
+  const payments = projectWithContract(contracts.paymentMethods, {
+    cards: [{ brand: "Visa", last4: "4242", is_default: true }]
+  });
+  const message = toToolResult(payments).content[0].text;
+  assert.match(message, /Default: Visa ending in 4242/);
+  assert.doesNotMatch(message, /order_submit|payment_confirmation/);
 });
 
 test("documented JSON responses parse and match their advertised contracts", async () => {

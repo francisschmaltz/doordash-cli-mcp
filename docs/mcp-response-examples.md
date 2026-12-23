@@ -102,7 +102,7 @@ The wire contract has one value per fact:
 | `order_list` | Orders, per-order item truncation, and optional top-level truncation |
 | `order_preview` | Current quote, pricing, ETA, optional tip/work data, and required `submit_context` |
 | `receipt` | Final order and pricing |
-| `reorder` | Hydrated new cart and any item, quantity, or modifier differences from the source order |
+| `reorder` | Hydrated new cart, source total before tip when available, and any item, quantity, or modifier differences |
 | `order_status` | Current order status and any upstream tracking URL |
 | `payment_methods` | Masked `cards` |
 | `order_submit` | Confirmed items, pricing, tip, ETA, status, and upstream links |
@@ -158,8 +158,9 @@ wrapper makes one read-only `dd-cli menu --store-id` call and never reads or
 changes cart state.
 If DoorDash cannot return that menu, the operation fails instead of fabricating
 a partial menu from order history.
-If the user already named exact options, `add_cart_items` can resolve them.
-Use `get_item_details` to inspect unknown or nested choices.
+If the user already named the items and options, pass them straight to
+`add_cart_items`. It looks up the items and resolves their matching choices
+internally. Use `get_item_details` to inspect unresolved choices.
 
 ```json
 {
@@ -340,7 +341,7 @@ successful line or the original batch duplicates it.
     },
     {
       "type": "text",
-      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"cart\",\"cart_uuid\":\"cart-123\",\"store\":{\"store_id\":\"928163\",\"name\":\"Example Pizza\"},\"items\":[{\"item_id\":\"i_23266866023\",\"cart_item_id\":\"line-1\",\"name\":\"Margherita Pizza\",\"quantity\":1,\"price\":18.99}],\"fulfillment\":\"delivery\",\"group_cart_url\":\"https://www.doordash.com/group-orders/cart-123\",\"item_errors\":[{\"request_index\":1,\"item\":{\"item_id\":\"combo-1\",\"name\":\"Pizza Combo\",\"quantity\":1},\"message\":\"Choose a size.\",\"modifier_groups\":[{\"group_id\":\"size\",\"name\":\"Size\",\"min_selections\":1,\"max_selections\":1,\"options\":[{\"option_id\":\"small\",\"name\":\"Small\",\"price\":0},{\"option_id\":\"large\",\"name\":\"Large\",\"price\":1.5}]}]}],\"checkout_url\":\"https://www.doordash.com/checkout/cart-123\"}"
+      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"cart\",\"cart_uuid\":\"cart-123\",\"store\":{\"store_id\":\"928163\",\"name\":\"Example Pizza\"},\"items\":[{\"item_id\":\"i_23266866023\",\"cart_item_id\":\"line-1\",\"name\":\"Margherita Pizza\",\"quantity\":1,\"price\":18.99}],\"fulfillment\":\"delivery\",\"group_cart_url\":\"https://www.doordash.com/group-orders/cart-123\",\"item_errors\":[{\"request_index\":1,\"item\":{\"item_id\":\"combo-1\",\"name\":\"Pizza Combo\",\"quantity\":1},\"message\":\"Choose a size.\",\"modifier_groups\":[{\"group_id\":\"size\",\"name\":\"Size\",\"min_selections\":1,\"max_selections\":1,\"options\":[{\"option_id\":\"small\",\"name\":\"Small\",\"price\":0},{\"option_id\":\"large\",\"name\":\"Large\",\"price\":1.5}]}]}]}"
     }
   ],
   "structuredContent": {
@@ -393,8 +394,7 @@ successful line or the original batch duplicates it.
           }
         ]
       }
-    ],
-    "checkout_url": "https://www.doordash.com/checkout/cart-123"
+    ]
   }
 }
 ```
@@ -524,12 +524,15 @@ selected work budget's identity, rules, and remaining balance; changing any of
 that requires a new preview. Tip, payment confirmation, and expense details are
 added afterward.
 
-The readable preview also explains the complete submit arguments. For personal
-payment, call `list_payment_methods` before asking for final approval; its
-readable result provides the default card's exact `payment_confirmation` object
-to use after user confirmation. Input validation errors explain missing fields
-and incorrect payment shapes before any purchase command or submission record.
-Fix all reported fields together; do not retry unchanged arguments.
+A direct request such as “Reorder my last Taco Bell. $6 tip.” counts as approval
+if the preview matches the request and the price is as expected. Use the
+DoorDash account default for personal payment unless the user requests another
+method. Ask once if choices are missing, items or modifiers differ, the price
+changed substantially or cannot be verified for a reorder, a price limit
+was exceeded, or the address or fulfillment is unexpected. The readable
+preview explains the submit arguments. Input validation reports missing fields
+before any purchase command or submission record. Fix all reported fields
+before retrying.
 
 Omit the `preview_order` input `fulfillment` to preserve the cart's current
 mode. Passing `delivery` or `pickup` explicitly changes it.
@@ -539,7 +542,7 @@ mode. Passing `delivery` or `pickup` explicitly changes it.
   "content": [
     {
       "type": "text",
-      "text": "DoorDash order preview from Example Pizza: 1 item, $25.01 before tip, 20-30 min. To submit, copy ALL submit_context fields unchanged, including preview_token and apply_credits. Add the user's tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. Before asking for final approval, call list_payment_methods with {} and show the default card alongside this order and tip. After the user accepts it, use payment_confirmation: {type: \"card\", brand, last4} with that card's copied values. Do not submit until the user confirms the order, tip, and payment; do not repeat unchanged failed calls."
+      "text": "DoorDash order preview from Example Pizza: 1 item, $25.01 before tip, 20-30 min. A direct request to place or reorder with a stated tip is approval when the preview matches. Ask once about any missing choices, item or modifier changes, a substantial price change, an unverifiable reorder price, an exceeded price limit, or an unexpected address or fulfillment. To submit, copy ALL submit_context fields unchanged, including preview_token and apply_credits. Add the user's tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. For personal payment, use payment_confirmation: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} unless the user requested another payment method. Do not repeat unchanged failed calls."
     },
     {
       "type": "text",
@@ -630,9 +633,8 @@ Add the confirmed tip and payment. For pickup, copy
   "tip": 5,
   "tip_confirmed": true,
   "payment_confirmation": {
-    "type": "card",
-    "brand": "Visa",
-    "last4": "4242"
+    "type": "account_default",
+    "acknowledgement": "USE ACCOUNT DEFAULT"
   },
   "confirmation": "PLACE ORDER",
   "fulfillment": "delivery",
@@ -643,29 +645,26 @@ Add the confirmed tip and payment. For pickup, copy
 ```
 
 `expected_total_before_tip`, `tip`, and group-cart `spend_limit` are dollars.
-For a card, `brand` and `last4` must come from the confirmed `is_default` card
-returned by `list_payment_methods`.
 
-If `submit_context.pin_handoff_required` is true, ask the user to accept giving
-the delivery PIN to the Dasher, then add
-`"pin_handoff_acknowledged": true`. Do not infer that acknowledgement.
+If `submit_context.pin_handoff_required` is true, include any outstanding
+consent to hand the PIN to the Dasher with other missing decisions in one
+question. Add `"pin_handoff_acknowledged": true` after the user accepts.
 
-For work payment, call `preview_order` again with the selected `budget_id`,
+For work payment, call `preview_order` with the selected `budget_id`,
 then copy `work_benefits.team_id` and that budget's `budget_id`, `name`, and
 optional `team_account_id`. Set
 `payment_confirmation` to `{"type":"work_budget","name":"Dinner Budget"}` and
 include any required `expense_code` or `expense_notes`. `team_id` and
 `budget_id` must be supplied together.
 
-Use `{"type":"account_default","acknowledgement":"USE ACCOUNT DEFAULT"}` only
-when `list_payment_methods` cannot identify the default, browser checkout was
-offered, and the user explicitly accepts the unseen account default.
-
 ## Submitted order
 
-The final result carries the revalidated preview forward, then adds the tip,
-final total, order status, masked payment summary, and any URL returned by
-DoorDash.
+The final result carries the revalidated preview forward and adds the tip, final
+total, order status, payment type, and any URL returned by DoorDash. It includes
+masked card details when available.
+
+After DoorDash accepts the submission and returns an order ID, the wrapper
+checks status once. If the order is pending, report it as pending.
 
 ```json
 {
@@ -676,7 +675,7 @@ DoorDash.
     },
     {
       "type": "text",
-      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"order_submit\",\"order_uuid\":\"order-789\",\"cart_uuid\":\"cart-123\",\"status\":\"successful\",\"store\":{\"store_id\":\"928163\",\"name\":\"Example Pizza\"},\"items\":[{\"item_id\":\"i_23266866023\",\"cart_item_id\":\"line-1\",\"name\":\"Margherita Pizza\",\"quantity\":1,\"price\":23}],\"fulfillment\":\"delivery\",\"delivery_address\":{\"address\":\"123 Main St, Oakland, CA 94611\"},\"delivery_time\":\"20-30 min\",\"pricing\":{\"subtotal\":23,\"fees\":[{\"label\":\"Delivery fee\",\"amount\":0}],\"tax\":2.01,\"tip\":5,\"total_before_tip\":25.01,\"total\":30.01},\"payment\":{\"type\":\"card\",\"brand\":\"Visa\",\"last4\":\"4242\"},\"tracking_url\":\"https://www.doordash.com/orders/order-789\",\"reorderable\":true}"
+      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"order_submit\",\"order_uuid\":\"order-789\",\"cart_uuid\":\"cart-123\",\"status\":\"successful\",\"store\":{\"store_id\":\"928163\",\"name\":\"Example Pizza\"},\"items\":[{\"item_id\":\"i_23266866023\",\"cart_item_id\":\"line-1\",\"name\":\"Margherita Pizza\",\"quantity\":1,\"price\":23}],\"fulfillment\":\"delivery\",\"delivery_address\":{\"address\":\"123 Main St, Oakland, CA 94611\"},\"delivery_time\":\"20-30 min\",\"pricing\":{\"subtotal\":23,\"fees\":[{\"label\":\"Delivery fee\",\"amount\":0}],\"tax\":2.01,\"tip\":5,\"total_before_tip\":25.01,\"total\":30.01},\"payment\":{\"type\":\"account_default\"},\"tracking_url\":\"https://www.doordash.com/orders/order-789\",\"reorderable\":true}"
     }
   ],
   "structuredContent": {
@@ -718,15 +717,23 @@ DoorDash.
       "total": 30.01
     },
     "payment": {
-      "type": "card",
-      "brand": "Visa",
-      "last4": "4242"
+      "type": "account_default"
     },
     "tracking_url": "https://www.doordash.com/orders/order-789",
     "reorderable": true
   }
 }
 ```
+
+## Saved cards
+
+Call `list_payment_methods` when the user asks to see their saved cards. For
+example, the readable result may say “1 masked DoorDash card. Default: Visa
+ending in 4242.”
+
+To confirm a specific default card, copy `brand` and `last4` from the returned
+`is_default` card after the user approves it. In this example, set
+`payment_confirmation` to `{"type":"card","brand":"Visa","last4":"4242"}`.
 
 ## Safe reorder
 
@@ -736,12 +743,16 @@ nonempty cart stops the operation instead of silently merging and doubling the
 items. Otherwise the server performs exactly one upstream reorder, hydrates the
 new cart with `show_cart`, and compares its lines with the source order.
 
-On success, use the verified hydrated cart as the starting point for
-customization. If hydration fails or the tool reports an unknown mutation
-outcome, perform its one inspection action; never call `reorder` again to find
-out what happened.
+On success, use the verified hydrated cart directly for `preview_order` or for
+any customization the user requested. Compare the new preview's total before
+tip to the reorder result's `source_total_before_tip` when available. If
+hydration fails or the tool reports an unknown mutation outcome, perform its
+one inspection action before taking any further action.
 
 ## Checkout link
+
+Call `create_checkout_link` when the user wants a browser checkout link or
+needs to finish in the browser. For MCP checkout, continue to `preview_order`.
 
 ```json
 {
@@ -781,11 +792,11 @@ previews through `show_cart`.
   "content": [
     {
       "type": "text",
-      "text": "ACTIVE_CART_EXISTS: An active DoorDash cart already exists at this store (cart-existing). No items were added. Call show_cart with that cart_uuid first. If it already matches the request, call create_checkout_link; otherwise ask whether to extend it using that cart_uuid or replace it with delete_cart. Do not retry the unchanged call. Next: call show_cart once with {\"cart_uuid\":\"cart-existing\"}."
+      "text": "ACTIVE_CART_EXISTS: An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it. Do not retry the unchanged call. For cart-only inspection, call show_cart once with {\"cart_uuid\":\"cart-existing\"}."
     },
     {
       "type": "text",
-      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"cart\",\"error\":{\"code\":\"ACTIVE_CART_EXISTS\",\"message\":\"An active DoorDash cart already exists at this store (cart-existing). No items were added. Call show_cart with that cart_uuid first. If it already matches the request, call create_checkout_link; otherwise ask whether to extend it using that cart_uuid or replace it with delete_cart.\",\"retryable\":false,\"recovery_tool\":\"show_cart\",\"recovery_arguments\":{\"cart_uuid\":\"cart-existing\"}}}"
+      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"cart\",\"error\":{\"code\":\"ACTIVE_CART_EXISTS\",\"message\":\"An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.\",\"retryable\":false,\"recovery_tool\":\"show_cart\",\"recovery_arguments\":{\"cart_uuid\":\"cart-existing\"}}}"
     }
   ],
   "structuredContent": {
@@ -794,7 +805,7 @@ previews through `show_cart`.
     "kind": "cart",
     "error": {
       "code": "ACTIVE_CART_EXISTS",
-      "message": "An active DoorDash cart already exists at this store (cart-existing). No items were added. Call show_cart with that cart_uuid first. If it already matches the request, call create_checkout_link; otherwise ask whether to extend it using that cart_uuid or replace it with delete_cart.",
+      "message": "An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.",
       "retryable": false,
       "recovery_tool": "show_cart",
       "recovery_arguments": {
@@ -806,8 +817,9 @@ previews through `show_cart`.
 }
 ```
 
-If `show_cart` proves the existing cart should be replaced, ask the user first.
-Only then call:
+For an order request, call `preview_order` to inspect the existing cart and
+continue checkout if it matches. Use `show_cart` for cart-only inspection. If
+the user chooses to replace the cart, call `delete_cart` with the confirmation.
 
 ```json
 {

@@ -18,7 +18,6 @@ import { createTokenVerifier } from "./auth.js";
 import { createBrowserSignIn } from "./browser-sign-in.js";
 import {
   addCartItemsArgs,
-  checkoutLinkArgs,
   findItemsArgs,
   itemDetailsArgs,
   listAddressesArgs,
@@ -949,37 +948,18 @@ function validateWorkPayment(input, preview, previewArguments) {
   }
 }
 
-function validateCardPayment(input, paymentMethods) {
-  if (input.paymentConfirmation.type === "account_default") {
-    return;
-  }
-
-  if (input.paymentConfirmation.type !== "card") {
+function validateCardPayment(input, { cards }) {
+  const defaultCards = cards.filter((card) => card.is_default === true);
+  if (defaultCards.length !== 1) {
     throw new DoorDashCliError(
-      "Personal checkout requires a card or account-default confirmation."
+      "DoorDash did not identify a unique default card. Ask the user to approve the DoorDash account default or offer browser checkout."
     );
   }
 
-  const defaultId = paymentMethods?.default_payment_method_id;
-  const defaultCard = (paymentMethods?.cards || []).find(
-    (card) =>
-      (defaultId !== undefined &&
-        defaultId !== null &&
-        card.payment_method_id !== undefined &&
-        card.payment_method_id !== null &&
-        String(card.payment_method_id) === String(defaultId)) ||
-      ((defaultId === undefined || defaultId === null) &&
-        card.is_default === true)
-  );
-  if (!defaultCard) {
-    throw new DoorDashCliError(
-      "DoorDash did not expose a default card. Use account_default confirmation only after the user explicitly accepts the unseen account default, or use browser checkout."
-    );
-  }
-
+  const [defaultCard] = defaultCards;
   if (
-    String(defaultCard.last4) !== input.paymentConfirmation.last4 ||
-    String(defaultCard.brand || "").trim().toLowerCase() !==
+    defaultCard.last4 !== input.paymentConfirmation.last4 ||
+    defaultCard.brand.toLowerCase() !==
       input.paymentConfirmation.brand.trim().toLowerCase()
   ) {
     throw new DoorDashCliError(
@@ -999,9 +979,7 @@ export function createDoorDashApp({
   runTokenExport,
   credentialManager,
   activityLog = new ActivityLog({ capacity: 100 }),
-  startedAt = new Date(),
-  pollDelay = (milliseconds) =>
-    new Promise((resolve) => setTimeout(resolve, milliseconds))
+  startedAt = new Date()
 }) {
   if (!securityStore) {
     throw new Error("createDoorDashApp requires securityStore.");
@@ -1492,14 +1470,23 @@ export function createDoorDashApp({
           { code: "UPSTREAM_SCHEMA_ERROR" }
         );
       }
+      const { total_before_tip, total, tip } = sourceOrder.pricing;
+      const sourceTotalBeforeTip = total_before_tip ?? (
+        total !== undefined && tip !== undefined && total >= tip
+          ? Math.round((total - tip) * 100) / 100
+          : undefined
+      );
 
       const activeCarts = await inspectActiveCarts(storeId);
       const nonemptyCart = activeCarts.find(
         (cart) => cart.items.length > 0
       );
       if (nonemptyCart) {
+        const sourcePrice = sourceTotalBeforeTip === undefined
+          ? ""
+          : ` The source order was $${sourceTotalBeforeTip.toFixed(2)} before tip.`;
         throw new DoorDashCliError(
-          `A nonempty DoorDash cart already exists at this store (${nonemptyCart.cart_uuid}). No reorder was attempted. Inspect that cart before choosing whether to extend or replace it.`,
+          `A nonempty DoorDash cart already exists at this store (${nonemptyCart.cart_uuid}). No reorder was attempted.${sourcePrice} For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the source order. If it differs, ask whether to extend or replace it.`,
           {
             code: "ACTIVE_CART_EXISTS",
             cartUuid: nonemptyCart.cart_uuid,
@@ -1565,6 +1552,9 @@ export function createDoorDashApp({
           version: reordered.version,
           kind: "reorder",
           cart_uuid: reordered.cart_uuid,
+          ...(sourceTotalBeforeTip !== undefined
+            ? { source_total_before_tip: sourceTotalBeforeTip }
+            : {}),
           ...(warnings.length ? { warnings: [...new Set(warnings)] } : {})
         });
         rememberProjectedMenuIds(result);
@@ -2102,7 +2092,7 @@ export function createDoorDashApp({
             };
           } else {
             throw new DoorDashCliError(
-              `An active DoorDash cart already exists at this store (${existingCart.cart_uuid}). No items were added. Call show_cart with that cart_uuid first. If it already matches the request, call create_checkout_link; otherwise ask whether to extend it using that cart_uuid or replace it with delete_cart.`,
+              `An active DoorDash cart already exists at this store (${existingCart.cart_uuid}). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.`,
               {
                 code: "ACTIVE_CART_EXISTS",
                 cartUuid: existingCart.cart_uuid
@@ -2130,7 +2120,7 @@ export function createDoorDashApp({
           }
         );
       }
-      let projected = projectWithContract(contracts.cart, {
+      const projected = projectWithContract(contracts.cart, {
         ...addResult,
         mcp_requested_items: addInput.items.map((item, requestIndex) => ({
           request_index: requestIndex,
@@ -2140,34 +2130,6 @@ export function createDoorDashApp({
           nested_options: item.nestedOptions
         }))
       });
-
-      if (!projected.cart_uuid || projected.items.length === 0) {
-        return toToolResult(projected);
-      }
-
-      try {
-        const checkout = await executeCli(
-          checkoutLinkArgs({ cartUuid: projected.cart_uuid }),
-          {
-            project: (data) =>
-              projectWithContract(contracts.checkoutLink, data)
-          }
-        );
-        projected = contracts.cart.outputSchema.parse({
-          ...projected,
-          checkout_url: checkout.checkout_url
-        });
-      } catch (error) {
-        projected = contracts.cart.outputSchema.parse({
-          ...projected,
-          warnings: [
-            ...(projected.warnings || []),
-            error?.details?.requiresCredentialRenewal
-              ? `Items were added. ${RENEWAL_INSTRUCTIONS} Then call create_checkout_link with this cart_uuid.`
-              : "Items were added, but DoorDash did not return a checkout URL. Call create_checkout_link with this cart_uuid."
-          ]
-        });
-      }
 
       return toToolResult(projected);
     } catch (error) {
@@ -2255,7 +2217,7 @@ export function createDoorDashApp({
         input.paymentConfirmation.type === "card"
       ) {
         const paymentMethods = await executeCli(listPaymentMethodsArgs(), {
-          project: (data) => data
+          project: (data) => projectWithContract(contracts.paymentMethods, data)
         });
         validateCardPayment(input, paymentMethods);
       }
@@ -2361,36 +2323,17 @@ export function createDoorDashApp({
 
       let finalStatus = null;
       let statusWarning = null;
-      if (orderUuid) {
-        try {
-          for (let attempt = 0; attempt < 5; attempt += 1) {
-            const statusResult = await executeCli(
-              orderStatusArgs({ orderUuid }),
-              {
-                project: (data) => {
-                  projectWithContract(contracts.orderStatus, data);
-                  return data;
-                }
-              }
-            );
-            finalStatus = statusResult;
-            const status = statusValue(statusResult);
-            if (classifyOrderStatus(status).terminal) {
-              break;
-            }
-            if (status !== "pending") {
-              break;
-            }
-            await pollDelay(1_000);
+      try {
+        finalStatus = await executeCli(orderStatusArgs({ orderUuid }), {
+          project: (data) => {
+            projectWithContract(contracts.orderStatus, data);
+            return data;
           }
-        } catch (error) {
-          statusWarning = `DoorDash accepted the submission, but status verification failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`;
-        }
-      } else {
-        statusWarning =
-          "DoorDash accepted the submission without returning an order UUID. Check order history before taking any further action.";
+        });
+      } catch (error) {
+        statusWarning = `DoorDash accepted the submission, but status verification failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
       }
 
       const terminalStatus = statusValue(finalStatus);
@@ -2401,13 +2344,14 @@ export function createDoorDashApp({
         });
       }
 
-      const classification = classifyOrderStatus(terminalStatus);
+      const needsAttention =
+        classifyOrderStatus(terminalStatus).failed || terminalStatus === "action_required";
       const warning = statusWarning ||
-        (classification.failed || terminalStatus === "action_required"
+        (needsAttention
           ? "The order needs attention or did not complete. Follow the returned status instructions; do not submit it again."
-          : classification.created
-            ? null
-            : "The order was accepted and is still pending after five status checks. Report it as pending; do not poll again in this request.");
+          : terminalStatus === "pending"
+            ? "DoorDash accepted the order and its status is pending. Report it as pending."
+            : null);
       const projected = projectWithContract(contracts.orderSubmit, {
         submitted,
         preview,

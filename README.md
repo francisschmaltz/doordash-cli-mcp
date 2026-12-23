@@ -100,9 +100,9 @@ In the admin's **Order preferences**, enable **Prefer priority / express
 delivery** once to use express automatically for all MCP clients. The setting
 is saved in PostgreSQL and survives restarts. Eligible ASAP delivery previews
 include the express fee; orders without express, pickup, and scheduled orders
-use standard delivery. Order confirmation is still required. Omit `priority`
-in `preview_order` to follow this preference, or pass `priority: false` for an
-explicit standard-delivery request. Submission always uses the confirmed
+use standard delivery. Omit `priority` in `preview_order` to follow this
+preference, or pass `priority: false` for an explicit standard-delivery
+request. Submission always uses the confirmed
 `submit_context.priority`, even if the preference changes afterward.
 
 ## Token permissions
@@ -122,17 +122,19 @@ Payment output contains only card brand, last four digits, expiry, and default
 status. DoorDash CLI cannot return a full card number or CVC, and the wrapper
 does not expose provider/payment IDs.
 
-`order_submit` is deliberately obnoxious:
+`order_submit` checks the following before and after submission.
 
 - It requires the exact `submit_context` returned by `preview_order`.
 - It requires an explicit tip in dollars, including an explicit zero.
-- It requires the confirmed default card, account default, or work budget.
+- It requires a payment confirmation for the DoorDash account default, a
+  specific default card, or a work budget.
 - It requires explicit PIN-handoff acknowledgement when the preview says a
   delivery PIN is required.
 - It re-previews immediately before submission and stops on drift.
 - It records the cart before spawning the purchase command.
 - It never retries a cart with any recorded submission attempt.
-- It polls `order_status` after DoorDash accepts the submission.
+- It checks `order_status` once when DoorDash accepts the submission and
+  returns an order ID. A pending order is reported as pending.
 
 A bearer token authenticates a caller. It is not purchase consent; the tool's
 confirmation contract is still mandatory.
@@ -279,9 +281,9 @@ choice such as Ranch sauce versus Ranch dressing returns both candidates; ask
 the user, then resend the chosen `option_id`. Resolution stays within the
 selected parent branch.
 
-Use `get_item_details` when the choices are not already known. Menu results
-omit modifier trees. Item details keeps large responses bounded with
-`option_queries`, while cart preflight resolves the full tree internally.
+Send known IDs and the user's requested choices directly to `add_cart_items`.
+The wrapper resolves the full modifier tree during preflight. Use
+`get_item_details` with `option_queries` when a choice needs inspection.
 Malformed trees or selectable options without IDs still fail closed before any
 cart write.
 
@@ -310,22 +312,21 @@ the modifier variant, the error has `ambiguous: true` and lists every candidate
 request line with its selected options. Inspect the cart and add only a variant
 confirmed missing; never guess which candidate failed.
 
-After a successful add, `add_cart_items` automatically creates and returns a
-browser `checkout_url`. If DoorDash adds the items but link creation fails, the
-tool preserves the cart result and tells the caller to use
-`create_checkout_link`.
+After a successful add, go straight to `preview_order` for MCP checkout. Call
+`create_checkout_link` on demand for browser checkout.
 
 One `add_cart_items` call accepts at most 20 complete request lines and checks
 at most four distinct item-detail records concurrently.
 
-When `cart_uuid` is omitted, the wrapper checks for an active cart at that store
-before adding. An empty cart left by an earlier failed add is reused
-automatically. A nonempty cart returns `ACTIVE_CART_EXISTS` with
-`recovery_tool: show_cart` and its exact `cart_uuid` instead of silently
-duplicating items. Inspect it, then return its checkout link when it already
-matches, explicitly extend it using its `cart_uuid`, or ask whether to replace
-it. `delete_cart` requires the exact confirmation `"DELETE CART"` after the
-user chooses replacement.
+The wrapper checks the active cart when `cart_uuid` is omitted and inspects the
+specified cart when it is supplied. An empty active cart is reused
+automatically. A nonempty cart found during a new add returns
+`ACTIVE_CART_EXISTS` with `recovery_tool: show_cart` and its exact `cart_uuid`.
+For an order request, call `preview_order` to inspect and price the existing
+cart, then continue if it matches. Use `show_cart` for cart-only inspection.
+If the cart differs and the user's intent is unclear, ask whether to extend or
+replace it. `delete_cart` requires `"DELETE CART"` after the user chooses
+replacement.
 
 `remove_cart_item` also fails closed. For a replacement, first add and verify
 the new line, then pass its `cart_item_id` as `replacement_cart_item_id`; the
@@ -365,8 +366,10 @@ itemized detail.
 refuses to merge into a nonempty cart, performs the upstream reorder exactly
 once, then hydrates the result with `show_cart` and reports item, quantity, and
 modifier differences from the source. Success always contains the verified
-hydrated cart. If hydration or the mutation outcome is unknown, follow the one
-returned inspection action; never issue a second reorder blindly.
+hydrated cart. Compare its `source_total_before_tip`, when available, with
+the new preview's total before tip. Ask once if the source price cannot be
+verified. If hydration or the mutation outcome is unknown, follow the
+returned inspection action before taking any further action.
 
 Preview supports scheduled orders, delivery/pickup, Priority delivery, credit
 opt-out, and work-benefit budgets. It returns an exact `submit_context`:
@@ -399,28 +402,36 @@ present. Add the user's confirmed `tip` in dollars, `tip_confirmed: true`,
 payment confirmation, and `confirmation: "PLACE ORDER"`. For pickup, copy
 `expected_delivery_address: null` when the preview returns no delivery address.
 
-When `pin_handoff_required` is true, ask the user to accept handing the
-delivery PIN to the Dasher, then add `pin_handoff_acknowledged: true`. For a
-work budget, call `preview_order` again with the selected `budget_id`, then
+A direct request such as “Reorder my last Taco Bell. $6 tip.” counts as
+approval when the preview matches the request and the price is as expected.
+Use the stated tip and the DoorDash account default for personal checkout
+unless the user selects another payment method. Set `payment_confirmation` to
+`{"type":"account_default","acknowledgement":"USE ACCOUNT DEFAULT"}` for the
+account default. `"PLACE ORDER"` is a tool argument the assistant supplies.
+
+Ask once about missing decisions, material changes, or an exceeded price
+limit. Examples include missing items, a substantial price change, and
+unexpected delivery details. When
+`pin_handoff_required` is true, include any outstanding PIN-handoff consent
+in the same question and set `pin_handoff_acknowledged: true` after the user
+accepts.
+
+For a work budget, call `preview_order` with the selected `budget_id`, then
 copy `work_benefits.team_id` and that budget's `budget_id`, `name`, and
 optional `team_account_id`; use
 `payment_confirmation: {"type":"work_budget","name":"..."}` and include any
-required expense code or notes. For a personal card, call
-`list_payment_methods` and copy `brand` and `last4` from the `is_default` card
-after the user confirms it.
-Call `list_payment_methods` before asking for final approval so the user can
-confirm the order, tip, and default card together. `payment_confirmation` is an
-object identifying that payment; `"PLACE ORDER"` belongs in `confirmation`.
+required expense code or notes.
+
 Input validation errors submit nothing and leave the cart's submission record
-untouched. Fix every reported field together before another call; do not repeat
-unchanged arguments.
-Use `account_default` only when that call cannot identify the default, browser
-checkout was offered, and the user explicitly accepts the unseen account
-default.
+untouched. Fix every reported field before retrying with corrected arguments.
 
 ### Payments
 
-- `list_payment_methods` — permission-gated
+`list_payment_methods` is a permission-gated lookup for when the user asks to
+see saved cards. If the user wants to verify and approve the specific default
+card, copy `brand` and `last4` from its `is_default` entry into
+`payment_confirmation: {"type":"card","brand":"...","last4":"..."}` after the
+user confirms it.
 
 Every CLI invocation automatically uses root `--json-output` and appends:
 
