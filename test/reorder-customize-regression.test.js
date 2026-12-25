@@ -303,7 +303,7 @@ test("reorder hydrates incomplete cart-list entries before mutation", async (t) 
     "ACTIVE_CART_EXISTS"
   );
   assert.match(response.result.content[0].text, /No reorder was attempted/);
-  assert.match(response.result.content[0].text, /call preview_order to inspect and price this cart/);
+  assert.match(response.result.content[0].text, /preview this cart to inspect its contents and price/);
   assert.equal(
     calls.filter(
       (args) => args[0] === "order" && args[1] === "reorder"

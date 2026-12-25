@@ -8,7 +8,7 @@ import {
 import { contracts, projectWithContract } from "./response-contract.js";
 
 export const RENEWAL_INSTRUCTIONS =
-  "Call doordash_auth with start_browser_sign_in: true and show the user the link. After they finish in the browser, call doordash_auth again to check sign-in. Inspect any cart or order write already attempted before continuing. Never resubmit a recorded order attempt.";
+  "Start DoorDash browser sign-in with start_browser_sign_in: true and show the user the link. After they finish in the browser, check their DoorDash sign-in status again. Inspect any cart or order write already attempted before continuing. Never resubmit a recorded order attempt.";
 
 export function accessTokenExpiry(accessToken) {
   try {

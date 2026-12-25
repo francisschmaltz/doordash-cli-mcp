@@ -44,7 +44,6 @@ import {
 import {
   contractForCommand,
   contracts,
-  createToolNameGuidance,
   classifyOrderStatus,
   normalizeOrderStatusData,
   errorEnvelope,
@@ -63,6 +62,8 @@ const LOGIN_PATH = path.join(PUBLIC_DIR, "login.html");
 const LOGIN_SCRIPT_PATH = path.join(PUBLIC_DIR, "login.js");
 const STYLES_PATH = path.join(PUBLIC_DIR, "styles.css");
 const SERVER_VERSION = "0.6.0";
+const MCP_INSTRUCTIONS =
+  "Use the exact function names in the current tool definitions, including any prefix shown there. If a result includes recovery_tool, match that canonical name to the corresponding function in the current definitions and follow the result's recovery instructions.";
 
 
 function safeErrorResult(error) {
@@ -314,7 +315,7 @@ function defaultAddressCoordinates(addressList) {
   );
   if (!defaultAddress) {
     throw new DoorDashCliError(
-      "DoorDash did not identify a default saved address. Call list_addresses, ask the user which saved address to use, then call set_default_address with explicit confirmation.",
+      "DoorDash did not identify a default saved address. List the saved addresses, ask the user which one to use, then set it as the default with explicit confirmation.",
       { code: "DEFAULT_ADDRESS_MISSING" }
     );
   }
@@ -926,7 +927,7 @@ function validateWorkPayment(input, preview, previewArguments) {
     "required";
   if (expenseCodeRequired && !input.expenseCode) {
     throw new DoorDashCliError(
-      "The selected work budget requires expense_code. Ask the user for it, then call order_submit once with the same confirmed fields plus expense_code.",
+      "The selected work budget requires expense_code. Ask the user for it, then submit the order once with the same confirmed fields plus expense_code.",
       {
         code: "WORK_EXPENSE_DETAILS_REQUIRED",
         cartUuid: input.cartUuid
@@ -939,7 +940,7 @@ function validateWorkPayment(input, preview, previewArguments) {
       "true";
   if (expenseNoteRequired && !input.expenseNotes) {
     throw new DoorDashCliError(
-      "The selected work budget requires expense_notes. Ask the user for them, then call order_submit once with the same confirmed fields plus expense_notes.",
+      "The selected work budget requires expense_notes. Ask the user for them, then submit the order once with the same confirmed fields plus expense_notes.",
       {
         code: "WORK_EXPENSE_DETAILS_REQUIRED",
         cartUuid: input.cartUuid
@@ -963,7 +964,7 @@ function validateCardPayment(input, { cards }) {
       input.paymentConfirmation.brand.trim().toLowerCase()
   ) {
     throw new DoorDashCliError(
-      "The default card changed since confirmation. Call list_payment_methods and ask the user to confirm the current default card.",
+      "The default card changed since confirmation. List the payment methods and ask the user to confirm the current default card.",
       { code: "PAYMENT_METHOD_CHANGED" }
     );
   }
@@ -973,7 +974,6 @@ export function createDoorDashApp({
   securityStore,
   adminAccessToken,
   browserUrl = "http://127.0.0.1:8787",
-  toolPrefix,
   cliTimeoutMs = 120_000,
   runCli = runDoorDashCli,
   runTokenExport,
@@ -984,7 +984,6 @@ export function createDoorDashApp({
   if (!securityStore) {
     throw new Error("createDoorDashApp requires securityStore.");
   }
-  const { instructions, formatInstructions } = createToolNameGuidance(toolPrefix);
   const credentials = credentialManager || new DoorDashCredentialManager({
     securityStore,
     runCli,
@@ -1025,7 +1024,7 @@ export function createDoorDashApp({
     const warnings = [...(projected?.warnings || [])];
     if (syntheticMenuIdReturned) {
       warnings.push(
-        "DoorDash returned store_id as menu_id. That synthetic value was omitted and cannot be sent to add_cart_items."
+        "DoorDash returned store_id as menu_id. That synthetic value was omitted and cannot be used to add items to the cart."
       );
     }
     return contracts.itemDetails.successSchema.parse({
@@ -1352,7 +1351,7 @@ export function createDoorDashApp({
       if (rawStoreIsRestaurant(storeDetails)) {
         return toolError(
           new DoorDashCliError(
-            `find_items searches grocery and retail catalogs only. This store is a restaurant; call get_menu with store_id ${input.storeId}. Do not retry find_items for this store.`,
+            `This store is a restaurant. Fetch the restaurant menu with store_id ${input.storeId}. Grocery and retail item search does not support this store.`,
             {
               code: "RESTAURANT_REQUIRES_MENU",
               storeId: input.storeId
@@ -1486,7 +1485,7 @@ export function createDoorDashApp({
           ? ""
           : ` The source order was $${sourceTotalBeforeTip.toFixed(2)} before tip.`;
         throw new DoorDashCliError(
-          `A nonempty DoorDash cart already exists at this store (${nonemptyCart.cart_uuid}). No reorder was attempted.${sourcePrice} For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the source order. If it differs, ask whether to extend or replace it.`,
+          `A nonempty DoorDash cart already exists at this store (${nonemptyCart.cart_uuid}). No reorder was attempted.${sourcePrice} For an order request, preview this cart to inspect its contents and price. Continue checkout if it matches the source order. If it differs, ask whether to extend or replace it.`,
           {
             code: "ACTIVE_CART_EXISTS",
             cartUuid: nonemptyCart.cart_uuid,
@@ -1508,7 +1507,7 @@ export function createDoorDashApp({
           throw error;
         }
         throw new DoorDashCliError(
-          "DoorDash did not confirm the new reorder cart_uuid. Never reorder this order again blindly. Call list_carts once and inspect the newest cart.",
+          "DoorDash did not confirm the new reorder cart_uuid. Never reorder this order again blindly. List the active carts once and inspect the newest cart.",
           {
             code: "REORDER_OUTCOME_UNKNOWN",
             storeId,
@@ -1561,7 +1560,7 @@ export function createDoorDashApp({
         return toToolResult(result);
       } catch (error) {
         throw new DoorDashCliError(
-          `DoorDash created cart ${reordered.cart_uuid}, but its contents could not be verified. Call show_cart once with this cart_uuid; do not reorder again.`,
+          `DoorDash created cart ${reordered.cart_uuid}, but its contents could not be verified. Fetch the cart details once with this cart_uuid. Do not reorder again.`,
           {
             code: "REORDER_HYDRATION_FAILED",
             cartUuid: reordered.cart_uuid,
@@ -1670,7 +1669,7 @@ export function createDoorDashApp({
           throw error;
         }
         throw new DoorDashCliError(
-          "DoorDash did not confirm whether the cart line was removed. Do not call remove_cart_item again. Call show_cart once and compare cart_item_id values.",
+          "DoorDash did not confirm whether the cart line was removed. Do not repeat the removal. Fetch the cart details once and compare cart_item_id values.",
           {
             code: "CART_MUTATION_OUTCOME_UNKNOWN",
             cartUuid: input.cartUuid,
@@ -1691,7 +1690,7 @@ export function createDoorDashApp({
         );
       } catch (error) {
         throw new DoorDashCliError(
-          "DoorDash reported the removal but the remaining cart could not be verified. Do not remove the line again; call show_cart once.",
+          "DoorDash reported the removal but the remaining cart could not be verified. Do not repeat the removal. Fetch the cart details once.",
           {
             code: "CART_REMOVAL_HYDRATION_FAILED",
             cartUuid: input.cartUuid,
@@ -1702,7 +1701,7 @@ export function createDoorDashApp({
       }
       if (after.items_truncation?.omitted) {
         throw new DoorDashCliError(
-          "DoorDash reported the removal, but the hydrated cart was truncated, so the old-line removal and replacement preservation cannot be verified. Do not retry the removal; call show_cart once.",
+          "DoorDash reported the removal, but the hydrated cart was truncated, so the old-line removal and replacement preservation cannot be verified. Do not repeat the removal. Fetch the cart details once.",
           {
             code: "CART_REMOVAL_HYDRATION_FAILED",
             cartUuid: input.cartUuid
@@ -1808,7 +1807,7 @@ export function createDoorDashApp({
       }
       return toolError(
         new DoorDashCliError(
-          "DoorDash did not confirm the preview result or final cart mode. Do not repeat the preview blindly. Call show_cart once, then preview the intended mode again only if needed.",
+          "DoorDash did not confirm the preview result or final cart mode. Do not repeat the preview blindly. Fetch the cart details once, then preview the intended mode again only if needed.",
           {
             code: "PREVIEW_OUTCOME_UNKNOWN",
             cartUuid: input.cartUuid,
@@ -2092,7 +2091,7 @@ export function createDoorDashApp({
             };
           } else {
             throw new DoorDashCliError(
-              `An active DoorDash cart already exists at this store (${existingCart.cart_uuid}). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.`,
+              `An active DoorDash cart already exists at this store (${existingCart.cart_uuid}). No items were added. For an order request, preview this cart to inspect its contents and price. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.`,
               {
                 code: "ACTIVE_CART_EXISTS",
                 cartUuid: existingCart.cart_uuid
@@ -2160,7 +2159,7 @@ export function createDoorDashApp({
       }
       if (!validPreviewToken(previewSigningKey, input)) {
         throw new DoorDashCliError(
-          "preview_token does not match the other order_submit fields. No automatic recovery is returned because the mismatched settings cannot be trusted. Call preview_order again with the user's intended fulfillment, schedule, priority, credit use, and work budget, then copy every submit_context field exactly.",
+          "preview_token does not match the other order submission fields. No automatic recovery is returned because the mismatched settings cannot be trusted. Preview the order again with the user's intended fulfillment, schedule, priority, credit use, and work budget, then copy every submit_context field exactly.",
           { code: "PREVIEW_CONFIRMATION_INVALID" }
         );
       }
@@ -2407,7 +2406,7 @@ export function createDoorDashApp({
         : await saveDoorDashCredential(input.access_token, assertCurrentAccess);
       if (input.start_browser_sign_in) {
         result.sign_in_url = await browserSignIn.start(authInfo.token);
-        result.message = "Open the link in your browser and complete DoorDash sign-in within 10 minutes. Then check doordash_auth again.";
+        result.message = "Open the link in your browser and complete DoorDash sign-in within 10 minutes. Then check your sign-in status again.";
       }
       return toToolResult(projectWithContract(contracts.credentials, result));
     } catch (error) {
@@ -2420,11 +2419,10 @@ export function createDoorDashApp({
     const server = new McpServer({
       name: "doordash-cli",
       version: SERVER_VERSION
-    }, { instructions });
+    }, { instructions: MCP_INSTRUCTIONS });
 
     registerDoorDashTools(server, {
       authInfo,
-      formatInstructions,
       doordashAuth: (input) => doordashAuth(input, authInfo),
       addCartItems,
       findItems,

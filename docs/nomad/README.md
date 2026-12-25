@@ -163,8 +163,9 @@ an MCP bearer. Configure the client with:
 - URL: `https://YOUR_HOST/mcp`
 - Authentication: the generated MCP bearer token
 
-For Open WebUI, set `DD_MCP_TOOL_PREFIX` in the task environment to the
-connection ID if you want the model's tool instructions to use that prefix.
+Use function names from the client's current tool definitions, including any
+connection prefix Open WebUI adds. Match the canonical MCP name in a structured
+`recovery_tool` to the corresponding function in those definitions.
 
 Disconnect and reconnect clients that cache tool schemas after an upgrade.
 The admin secret and MCP bearers serve different interfaces.

@@ -42,7 +42,7 @@ export function validateArguments(args) {
 
   if (["login", "export-token"].includes(args[0])) {
     throw new DoorDashCliError(
-      "Raw login commands cannot run through MCP. Use doordash_auth to start browser sign-in."
+      "Raw login commands cannot run through MCP. Start DoorDash browser sign-in from the MCP client."
     );
   }
 }

@@ -79,11 +79,11 @@ function assertTypedOutputSchema(tool) {
   );
 }
 
-test("Open WebUI prefix appears in tool guidance and keeps MCP calls and recovery fields canonical", async (t) => {
+test("MCP guidance uses current tool definitions while calls and recovery fields use canonical names", async (t) => {
   const store = new SecurityStore({ credential: null });
   const token = store.createToken({ name: "Open WebUI", allowPurchases: true });
   const auth = authInfo(store, token.token);
-  const { mcpHandler } = createTestApp({ securityStore: store, toolPrefix: "dash" });
+  const { mcpHandler } = createTestApp({ securityStore: store });
   t.after(() => mcpHandler.close());
 
   const { body: initialized } = await mcpRequest(mcpHandler, auth, "initialize", {
@@ -91,14 +91,26 @@ test("Open WebUI prefix appears in tool guidance and keeps MCP calls and recover
     capabilities: {},
     clientInfo: { name: "test", version: "1" }
   });
-  assert.match(initialized.result.instructions, /dash_show_cart/);
+  assert.match(initialized.result.instructions, /exact function names in the current tool definitions/);
+  assert.match(initialized.result.instructions, /including any prefix shown there/);
 
   const { body: listed } = await mcpRequest(mcpHandler, auth, "tools/list", {}, 2);
-  const preview = listed.result.tools.find((tool) => tool.name === "preview_order");
-  assert.match(preview.description, /dash_order_submit/);
+  const tools = listed.result.tools;
+  const toolNames = tools.map(({ name }) => name).filter((name) => name.includes("_"));
+  const toolNamePattern = new RegExp(`\\b(?:[\\w-]+_)?(?:${toolNames.join("|")})\\b`);
+  assert.doesNotMatch(initialized.result.instructions, toolNamePattern);
+  for (const { name, description, inputSchema } of tools) {
+    assert.doesNotMatch(description, toolNamePattern, name);
+    assert.doesNotMatch(JSON.stringify(inputSchema), toolNamePattern, name);
+  }
+
+  const preview = tools.find((tool) => tool.name === "preview_order");
   assert.match(preview.description, /account default/i);
-  assert.doesNotMatch(preview.description, /list_payment_methods/);
-  assert.ok(listed.result.tools.every(({ name }) => !name.startsWith("dash_")));
+  assert.match(preview.description, /When submitting the order, copy ALL submit_context fields/);
+  const removeItem = tools.find((tool) => tool.name === "remove_cart_item");
+  assert.match(removeItem.inputSchema.properties.cart_uuid.description, /from the cart details/);
+  const submit = tools.find((tool) => tool.name === "order_submit");
+  assert.match(submit.inputSchema.properties.cart_uuid.description, /from the order preview/);
 
   const { body: called } = await mcpRequest(mcpHandler, auth, "tools/call", {
     name: "list_addresses",
@@ -106,7 +118,9 @@ test("Open WebUI prefix appears in tool guidance and keeps MCP calls and recover
   }, 3);
   const { content, structuredContent } = called.result;
   assert.equal(structuredContent.error.recovery_tool, "doordash_auth");
-  assert.match(content[0].text, /Call dash_doordash_auth with start_browser_sign_in: true/);
+  assert.match(content[0].text, /Start DoorDash browser sign-in with start_browser_sign_in: true/);
+  assert.doesNotMatch(content[0].text, toolNamePattern);
+  assert.doesNotMatch(structuredContent.error.message, toolNamePattern);
   assert.deepEqual(JSON.parse(content[1].text), structuredContent);
 });
 
@@ -436,8 +450,8 @@ test("cart tools instruct callers to satisfy required options and request checko
   assert.match(addTool.description, /every required modifier group/);
   assert.match(addTool.description, /preflight error makes no cart change/);
   assert.match(addTool.description, /partial-add result.*never resend/);
-  assert.match(addTool.description, /matching cart, go to preview_order/);
-  assert.match(addTool.description, /create_checkout_link only when browser checkout is needed/);
+  assert.match(addTool.description, /Preview a matching cart/);
+  assert.match(addTool.description, /Create a checkout link only when browser checkout is needed/);
   assert.match(addTool.inputSchema.properties.cart_uuid.description, /server checks it/);
   assert.match(JSON.stringify(addTool.inputSchema), /"option_id"/);
   assert.ok(addTool.inputSchema.properties.items);
@@ -771,7 +785,7 @@ test("list_orders returns 100 orders and its oldest result can be checked for st
   );
   assert.match(
     statusTool.description,
-    /Copy order_uuid from list_orders or order_submit/
+    /Copy order_uuid from order history or the order submission result/
   );
 
   const history = await mcpRequest(
@@ -1969,7 +1983,7 @@ test("add cart reports relevant modifier choices before writing", async () => {
   );
   assert.match(
     response.body.result.content[0].text,
-    /retrying add_cart_items once; never repeat unchanged input/
+    /before making one more attempt to add the items\. Never repeat unchanged input/
   );
   assert.match(
     response.body.result.content[0].text,
@@ -2931,7 +2945,7 @@ test("add cart refuses to duplicate an active same-store cart", async () => {
   );
   assert.match(
     response.body.result.structuredContent.error.message,
-    /For an order request, call preview_order to inspect and price this cart/
+    /For an order request, preview this cart to inspect its contents and price/
   );
   assert.deepEqual(
     calls.map((args) => args.slice(0, 2)),

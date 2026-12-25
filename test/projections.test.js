@@ -80,7 +80,7 @@ test("store search emits one display distance and one delivery range", () => {
   );
 });
 
-test("empty retail item search routes restaurant callers to get_menu", () => {
+test("empty retail item search tells restaurant callers to fetch the menu", () => {
   const projected = projectWithContract(contracts.itemSearch, {
     success: true,
     results: { "Chicken Sandwich Meal": [] },
@@ -92,7 +92,7 @@ test("empty retail item search routes restaurant callers to get_menu", () => {
   ]);
   assert.match(
     projected.warnings.join(" "),
-    /restaurant.*get_menu.*do not retry find_items/i
+    /restaurant.*fetch its menu with the same store_id.*do not repeat the same product search/i
   );
 });
 
@@ -1071,7 +1071,7 @@ test("partial cart additions preserve successful items and required choices", ()
     /add only the failed lines using that same cart_uuid/
   );
   assert.doesNotMatch(summary, /No cart changes were made/);
-  assert.doesNotMatch(summary, /retrying add_cart_items once/);
+  assert.doesNotMatch(summary, /one more attempt to add the items/);
 });
 
 test("cart modifier ambiguities preserve bounded deep candidate paths", () => {
@@ -1166,7 +1166,7 @@ test("cart errors collapse to one actionable result per requested line", () => {
   assert.match(projected.warnings[0], /2 duplicate or excess/);
   assert.match(
     toToolResult(projected).content[0].text,
-    /Fix all 1 item issue/
+    /Fix the 1 item issue/
   );
 });
 
@@ -1310,7 +1310,7 @@ test("cart lists cap carts and lines with an actionable detail warning", () => {
   }
   assert.match(
     projected.warnings.join(" "),
-    /50 cart lines were omitted from list_carts\. Call show_cart for one cart's details\./
+    /50 cart lines were omitted from the cart list\. Fetch cart details for the cart you need\./
   );
 });
 
@@ -1322,7 +1322,7 @@ test("cart lists never imply omitted item contents mean empty", () => {
   assert.deepEqual(projected.carts[0].items, []);
   assert.match(
     projected.warnings.join(" "),
-    /summary omitted item contents.*show_cart.*treating.*empty/
+    /summary omitted item contents.*Fetch cart details before treating any listed cart as empty/
   );
 });
 

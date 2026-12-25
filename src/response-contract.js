@@ -2102,13 +2102,13 @@ function itemDetailsProject(data) {
       `This compact item-detail result omitted ${omittedGroups} modifier group${omittedGroups === 1 ? "" : "s"} and ${omittedOptions} option${omittedOptions === 1 ? "" : "s"}. ${
         queries.length
           ? `A bounded set of root choices and paths matching ${queries.map((query) => `"${query}"`).join(", ")} is shown; omitted choices may contain additional matches.`
-          : "Root choices are shown; call get_item_details again with option_queries for the requested choices."
+          : "Root choices are shown. Fetch item details again with option_queries for the requested choices."
       }`
     );
   }
   if (!menuId) {
     warnings.push(
-      "DoorDash did not return menu_id. This item cannot be sent to add_cart_items until a menu_id is available."
+      "DoorDash did not return menu_id. Obtain it before adding this item to the cart."
     );
   }
   return card(
@@ -2201,7 +2201,7 @@ function itemSearchProject(data) {
   }
   if (results.every((group) => group.items.length === 0)) {
     warnings.push(
-      "No grocery or retail products matched. If this is a restaurant, call get_menu with the same store_id; do not retry find_items unchanged."
+      "No grocery or retail products matched. If this is a restaurant, fetch its menu with the same store_id. Do not repeat the same product search."
     );
   }
   return card(
@@ -2261,7 +2261,7 @@ function groceryProject(data) {
   }
   if (items.length && !menuId) {
     warnings.push(
-      "DoorDash did not return menu_id. Call get_item_details for a chosen item before add_cart_items."
+      "DoorDash did not return menu_id. Fetch item details for a chosen item before adding it to the cart."
     );
   }
   return card(
@@ -2508,7 +2508,7 @@ function limitCartErrorModifierDetails(errors) {
     omitted += 1;
     return {
       ...withoutGroups,
-      message: `${withoutGroups.message || "This item needs attention."} Modifier choices were omitted to keep this result small; call get_item_details for this item_id before retrying.`
+      message: `${withoutGroups.message || "This item needs attention."} Modifier choices were omitted to keep this result small. Fetch item details for this item_id before retrying.`
     };
   });
   return { errors: limited, omitted, repeated };
@@ -2555,7 +2555,7 @@ function cartProject(data) {
   ).length;
   if (cartLinesWithoutIds) {
     warnings.push(
-      `${cartLinesWithoutIds} cart line${cartLinesWithoutIds === 1 ? " is" : "s are"} missing cart_item_id and cannot be passed to remove_cart_item. Do not substitute item_id.`
+      `${cartLinesWithoutIds} cart line${cartLinesWithoutIds === 1 ? " is" : "s are"} missing cart_item_id, which is required to remove a line. Do not substitute item_id.`
     );
   }
   if (reconciled.collapsed > 0) {
@@ -2570,7 +2570,7 @@ function cartProject(data) {
   }
   if (limitedDetails.omitted > 0) {
     warnings.push(
-      `${limitedDetails.omitted} modifier choice set${limitedDetails.omitted === 1 ? " was" : "s were"} omitted from cart errors. Call get_item_details for those item_id values before retrying.`
+      `${limitedDetails.omitted} modifier choice set${limitedDetails.omitted === 1 ? " was" : "s were"} omitted from cart errors. Fetch item details for those item_id values before retrying.`
     );
   }
   if (limitedDetails.repeated > 0) {
@@ -2619,7 +2619,7 @@ function cartListProject(data) {
   }).length;
   if (cartsWithoutItemContents) {
     warnings.push(
-      `${cartsWithoutItemContents} active cart summar${cartsWithoutItemContents === 1 ? "y omitted" : "ies omitted"} item contents. Call show_cart before treating any listed cart as empty.`
+      `${cartsWithoutItemContents} active cart summar${cartsWithoutItemContents === 1 ? "y omitted" : "ies omitted"} item contents. Fetch cart details before treating any listed cart as empty.`
     );
   }
   const omittedItems = carts.reduce(
@@ -2628,7 +2628,7 @@ function cartListProject(data) {
   );
   if (omittedItems) {
     warnings.push(
-      `${omittedItems} cart line${omittedItems === 1 ? " was" : "s were"} omitted from list_carts. Call show_cart for one cart's details.`
+      `${omittedItems} cart line${omittedItems === 1 ? " was" : "s were"} omitted from the cart list. Fetch cart details for the cart you need.`
     );
   }
   const linesWithoutIds = carts.reduce(
@@ -2638,7 +2638,7 @@ function cartListProject(data) {
   );
   if (linesWithoutIds) {
     warnings.push(
-      `${linesWithoutIds} listed cart line${linesWithoutIds === 1 ? " is" : "s are"} missing cart_item_id. Call show_cart before remove_cart_item and never substitute item_id.`
+      `${linesWithoutIds} listed cart line${linesWithoutIds === 1 ? " is" : "s are"} missing cart_item_id. Fetch cart details before removing a line. Never substitute item_id.`
     );
   }
   return card(
@@ -2778,7 +2778,7 @@ function orderListProject(data) {
   );
   if (omittedItems) {
     warnings.push(
-      `${omittedItems} order-history item${omittedItems === 1 ? " was" : "s were"} omitted. Call get_receipt with one order_uuid for itemized detail.`
+      `${omittedItems} order-history item${omittedItems === 1 ? " was" : "s were"} omitted. Fetch the itemized receipt with one order_uuid.`
     );
   }
   return card(
@@ -2999,7 +2999,7 @@ function previewProject(data) {
   }
   if (selectedBudgetId && !selectedBudget) {
     warnings.push(
-      "The selected budget_id is no longer eligible. Choose a current budget and call preview_order again before submitting."
+      "The selected budget_id is no longer eligible. Choose a current budget and preview the order again before submitting."
     );
   }
   return card(
@@ -3774,25 +3774,6 @@ const toolContracts = {
   order_submit: contracts.orderSubmit
 };
 
-const toolReferences = new RegExp(
-  String.raw`(https?://[^\s<>)]+|"(?:\\.|[^"\\])*")|(?<![\w/-])(?:${Object.keys(toolContracts).filter((name) => name.includes("_")).join("|")})(?![\w/-])`,
-  "g"
-);
-
-export function createToolNameGuidance(prefix = "") {
-  if (!prefix) return {};
-  if (!/^[A-Za-z0-9_-]+$/.test(prefix)) {
-    throw new Error("DD_MCP_TOOL_PREFIX may contain only letters, numbers, underscores, and hyphens.");
-  }
-  const displayPrefix = `${prefix}_`;
-  return {
-    instructions: `Use the exact tool names exposed by your MCP client. In Open WebUI, add the "${displayPrefix}" prefix to a canonical DoorDash tool name. For example, show_cart appears as ${displayPrefix}show_cart.`,
-    formatInstructions: (text) => text.replace(toolReferences, (reference, verbatim) =>
-      verbatim ?? displayPrefix + reference
-    )
-  };
-}
-
 const commandContracts = new Map([
   ["address list", contracts.addresses],
   ["address set", contracts.addressUpdate],
@@ -4195,18 +4176,18 @@ function summarizeCartErrors(value) {
   const prefix = ambiguous
     ? `DoorDash did not identify which requested variant failed. Never resend the full batch. ${
         value.cart_uuid
-          ? `First call show_cart with {"cart_uuid":"${value.cart_uuid}"}.`
-          : "First call list_carts."
-      } Compare the candidate request lines with the cart; add only a confirmed missing variant.`
+          ? `First fetch the cart details with {"cart_uuid":"${value.cart_uuid}"}.`
+          : "First list the active carts."
+      } Compare the candidate request lines with the cart. Add only a confirmed missing variant.`
     : blocked
       ? "No cart changes were made. At least one item cannot be added safely through MCP. Choose a different item or use DoorDash checkout; do not retry unchanged."
     : partial
       ? `Partial cart update: ${plural(addedLineCount, "cart line")} added and ${plural(itemErrors.length, "line")} failed. Never resend an added line or the full original batch. ${
           value.cart_uuid
-            ? `First call show_cart with {"cart_uuid":"${value.cart_uuid}"}. Then add only the failed lines using that same cart_uuid.`
-            : "Inspect list_carts before making another cart change."
+            ? `First fetch the cart details with {"cart_uuid":"${value.cart_uuid}"}. Then add only the failed lines using that same cart_uuid.`
+            : "Inspect the active carts before making another cart change."
         }`
-      : `No cart changes were made. Fix all ${plural(itemErrors.length, "item issue")} before retrying add_cart_items once; never repeat unchanged input. Use only choices the user already requested; otherwise ask. Do not guess.`;
+      : `No cart changes were made. Fix the ${plural(itemErrors.length, "item issue")} before making one more attempt to add the items. Never repeat unchanged input. Use only choices the user already requested. Otherwise ask. Do not guess.`;
   const summary = `${prefix} ${issues.join(" ")}`;
   return summary.length > 6_000
     ? `${summary.slice(0, 5_900)} … Full modifier data is in the JSON result.`
@@ -4218,11 +4199,11 @@ export function summarizeResponse(value) {
     if (value.error.recovery_tool === "doordash_auth") {
       const renewal = value.error.message.includes("start_browser_sign_in")
         ? ""
-        : " Call doordash_auth with start_browser_sign_in: true and show the user the link. If a mutation was already attempted, inspect its outcome first.";
+        : " Start DoorDash browser sign-in with start_browser_sign_in: true and show the user the link. If a cart or order change was already attempted, inspect its outcome first.";
       return `${value.error.code}: ${value.error.message}${renewal}`;
     }
     const next = value.error.recovery_tool
-      ? ` ${value.error.code === "ACTIVE_CART_EXISTS" ? "For cart-only inspection, call" : "Next: call"} ${value.error.recovery_tool} once with ${JSON.stringify(value.error.recovery_arguments || {})}.`
+      ? ` ${value.error.code === "ACTIVE_CART_EXISTS" ? "For cart-only inspection, find" : "Find"} the tool identified by recovery_tool in the current tool definitions and call it once with ${JSON.stringify(value.error.recovery_arguments || {})}.`
       : "";
     return `${value.error.code}: ${value.error.message} Do not retry the unchanged call.${next}`;
   }
@@ -4264,7 +4245,7 @@ export function summarizeResponse(value) {
     case "order_list": {
       const next = value.next_offset === undefined
         ? ""
-        : ` For the next page, call list_orders with offset ${value.next_offset} and the same max, days, store, and summary.`;
+        : ` For the next page of order history, use offset ${value.next_offset} with the same max, days, store, and summary.`;
       const failures = value.receipt_errors?.length;
       const errors = failures
         ? ` ${plural(failures, "requested receipt")} unavailable. See receipt_errors.`
@@ -4287,7 +4268,7 @@ export function summarizeResponse(value) {
     }
     case "reorder": {
       const previousTotal = dollarText(value.source_total_before_tip);
-      return `Reordered into DoorDash cart${value.cart_uuid ? ` ${value.cart_uuid}` : ""}.${previousTotal ? ` Previous total before tip was ${previousTotal}.` : ""} For a request to place the order, go straight to preview_order.`;
+      return `Reordered into DoorDash cart${value.cart_uuid ? ` ${value.cart_uuid}` : ""}.${previousTotal ? ` Previous total before tip was ${previousTotal}.` : ""} For a request to place the order, preview it next.`;
     }
     case "order_status":
       return `DoorDash order${value.order_uuid ? ` ${value.order_uuid}` : ""}: ${value.status}${

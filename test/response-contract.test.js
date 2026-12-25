@@ -249,7 +249,7 @@ test("recovery instructions contain executable tool arguments", () => {
   assert.deepEqual(contracts.cart.outputSchema.parse(failure), failure);
   assert.match(
     toToolResult(failure).content[0].text,
-    /For cart-only inspection, call show_cart once with \{"cart_uuid":"cart-9"\}\./
+    /For cart-only inspection, find the tool identified by recovery_tool in the current tool definitions and call it once with \{"cart_uuid":"cart-9"\}\./
   );
 });
 

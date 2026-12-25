@@ -18,6 +18,10 @@ contract before returning it.
 Open WebUI caches these schemas. Disconnect and reconnect the MCP integration
 after deploying a contract change, then start a new chat.
 
+The tool names in this reference are canonical MCP names. Use the corresponding
+function names from the client's current tool definitions, including any prefix
+the client adds.
+
 Cart preflight failures are success-shaped `cart` payloads with `items: []`,
 complete `item_errors`, and `isError: true`; no write occurred. Partial
 DoorDash additions are different: successful lines remain in `items`, failed
@@ -264,7 +268,7 @@ never repeat unchanged input and never guess.
 An unavailable item says not to retry. Malformed trees or selectable options
 without IDs fail closed before a cart write. Large trees are resolved
 internally; public errors return only relevant choices or ambiguity candidates.
-Call `get_item_details` with focused `option_queries` for any remaining item.
+Fetch item details with focused `option_queries` for any remaining item.
 
 If `{"name":"Ranch"}` matches both a sauce and a dressing branch, the error
 returns both candidates. Ask the user which one they mean, then preserve the
@@ -279,7 +283,7 @@ such as `Sauce Ranch`, with that `option_id`.
   "content": [
     {
       "type": "text",
-      "text": "No cart changes were made. Fix all 1 item issue before retrying add_cart_items once; never repeat unchanged input. Use only choices the user already requested; otherwise ask. Do not guess. 1) request line 1 (Spicy TanTan): Select at least 1 option for Utensils. Available choices: Utensils (required; choose exactly 1): Utensils : Yes [o_yes], Utensils : No [o_no]."
+      "text": "No cart changes were made. Fix the 1 item issue before making one more attempt to add the items. Never repeat unchanged input. Use only choices the user already requested. Otherwise ask. Do not guess. 1) request line 1 (Spicy TanTan): Select at least 1 option for Utensils. Available choices: Utensils (required; choose exactly 1): Utensils : Yes [o_yes], Utensils : No [o_no]."
     },
     {
       "type": "text",
@@ -328,16 +332,16 @@ such as `Sauce Ranch`, with that `option_id`.
 ## Partial cart addition
 
 DoorDash can still report a partial result after the write. Successful lines
-stay in `items`; failed lines appear in `item_errors`. First call `show_cart`,
-then add only the failed lines using the same `cart_uuid`. Resending a
-successful line or the original batch duplicates it.
+stay in `items` and failed lines appear in `item_errors`. Fetch the cart
+details, then add only the failed lines using the same `cart_uuid`. Resending
+a successful line or the original batch duplicates it.
 
 ```json
 {
   "content": [
     {
       "type": "text",
-      "text": "Partial cart update: 1 cart line added and 1 line failed. Never resend an added line or the full original batch. First call show_cart with {\"cart_uuid\":\"cart-123\"}. Then add only the failed lines using that same cart_uuid. 1) request line 2 (Pizza Combo): Choose a size. Available choices: Size (required; choose exactly 1): Small [small], Large [large]."
+      "text": "Partial cart update: 1 cart line added and 1 line failed. Never resend an added line or the full original batch. First fetch the cart details with {\"cart_uuid\":\"cart-123\"}. Then add only the failed lines using that same cart_uuid. 1) request line 2 (Pizza Combo): Choose a size. Available choices: Size (required; choose exactly 1): Small [small], Large [large]."
     },
     {
       "type": "text",
@@ -443,8 +447,8 @@ lists every possible request line and its selections:
 }
 ```
 
-Call `show_cart`, compare these candidates with the actual cart, and add only a
-variant proven missing. Never resend the original batch.
+Fetch the cart details, compare these candidates with the actual cart, and add
+only a variant proven missing. Never resend the original batch.
 
 ## Safe cart-line removal
 
@@ -512,7 +516,7 @@ For a true deletion with no replacement, explicitly pass:
 Provide exactly one of `replacement_cart_item_id` or
 `confirm_delete_without_replacement: true`. Never use the deletion confirmation
 to bypass replacement proof. If the mutation or hydration result is unknown,
-follow the returned one-time `show_cart` recovery and do not retry the removal.
+follow the returned one-time cart inspection step and do not retry the removal.
 
 ## Order history and receipts
 
@@ -692,7 +696,7 @@ If `submit_context.pin_handoff_required` is true, include any outstanding
 consent to hand the PIN to the Dasher with other missing decisions in one
 question. Add `"pin_handoff_acknowledged": true` after the user accepts.
 
-For work payment, call `preview_order` with the selected `budget_id`,
+For work payment, preview the order with the selected `budget_id`,
 then copy `work_benefits.team_id` and that budget's `budget_id`, `name`, and
 optional `team_account_id`. Set
 `payment_confirmation` to `{"type":"work_budget","name":"Dinner Budget"}` and
@@ -769,7 +773,7 @@ checks status once. If the order is pending, report it as pending.
 
 ## Saved cards
 
-Call `list_payment_methods` when the user asks to see their saved cards. For
+List payment methods when the user asks to see their saved cards. For
 example, the readable result may say “1 masked DoorDash card. Default: Visa
 ending in 4242.”
 
@@ -779,13 +783,13 @@ To confirm a specific default card, copy `brand` and `last4` from the returned
 
 ## Safe reorder
 
-Call `reorder` once with `{"order_uuid":"order-789"}`. Before writing, the
+Reorder once with `{"order_uuid":"order-789"}`. Before writing, the
 server loads the source order and checks active carts at the same store. A
 nonempty cart stops the operation instead of silently merging and doubling the
-items. Otherwise the server performs exactly one upstream reorder, hydrates the
-new cart with `show_cart`, and compares its lines with the source order.
+items. Otherwise the server performs exactly one upstream reorder, fetches the
+new cart's details, and compares its lines with the source order.
 
-On success, use the verified hydrated cart directly for `preview_order` or for
+On success, use the verified cart directly to preview the order or apply
 any customization the user requested. Compare the new preview's total before
 tip to the reorder result's `source_total_before_tip` when available. If
 hydration fails or the tool reports an unknown mutation outcome, perform its
@@ -793,8 +797,8 @@ one inspection action before taking any further action.
 
 ## Checkout link
 
-Call `create_checkout_link` when the user wants a browser checkout link or
-needs to finish in the browser. For MCP checkout, continue to `preview_order`.
+Create a checkout link when the user asks for one or wants to finish in the
+browser. For MCP checkout, continue to the order preview.
 
 ```json
 {
@@ -822,7 +826,9 @@ needs to finish in the browser. For MCP checkout, continue to `preview_order`.
 
 Typed errors are the error branch of the advertised `outputSchema`. They are
 never safe to retry unchanged. When recovery is available,
-`recovery_tool` and `recovery_arguments` describe one concrete next call.
+`recovery_tool` gives the canonical MCP tool name, and `recovery_arguments`
+gives its arguments. Match the canonical name to a function in the client's
+current tool definitions and call it once with those arguments.
 
 Unknown mutation outcomes use the same rule: inspect once with the returned
 tool. Cart mutations recover through `show_cart`, reorders through
@@ -834,11 +840,11 @@ previews through `show_cart`.
   "content": [
     {
       "type": "text",
-      "text": "ACTIVE_CART_EXISTS: An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it. Do not retry the unchanged call. For cart-only inspection, call show_cart once with {\"cart_uuid\":\"cart-existing\"}."
+      "text": "ACTIVE_CART_EXISTS: An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, preview this cart to inspect its contents and price. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it. Do not retry the unchanged call. For cart-only inspection, find the tool identified by recovery_tool in the current tool definitions and call it once with {\"cart_uuid\":\"cart-existing\"}."
     },
     {
       "type": "text",
-      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"cart\",\"error\":{\"code\":\"ACTIVE_CART_EXISTS\",\"message\":\"An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.\",\"retryable\":false,\"recovery_tool\":\"show_cart\",\"recovery_arguments\":{\"cart_uuid\":\"cart-existing\"}}}"
+      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"cart\",\"error\":{\"code\":\"ACTIVE_CART_EXISTS\",\"message\":\"An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, preview this cart to inspect its contents and price. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.\",\"retryable\":false,\"recovery_tool\":\"show_cart\",\"recovery_arguments\":{\"cart_uuid\":\"cart-existing\"}}}"
     }
   ],
   "structuredContent": {
@@ -847,7 +853,7 @@ previews through `show_cart`.
     "kind": "cart",
     "error": {
       "code": "ACTIVE_CART_EXISTS",
-      "message": "An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, call preview_order to inspect and price this cart. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.",
+      "message": "An active DoorDash cart already exists at this store (cart-existing). No items were added. For an order request, preview this cart to inspect its contents and price. Continue checkout if it matches the requested order. If it differs, ask whether to extend or replace it.",
       "retryable": false,
       "recovery_tool": "show_cart",
       "recovery_arguments": {
@@ -859,9 +865,9 @@ previews through `show_cart`.
 }
 ```
 
-For an order request, call `preview_order` to inspect the existing cart and
-continue checkout if it matches. Use `show_cart` for cart-only inspection. If
-the user chooses to replace the cart, call `delete_cart` with the confirmation.
+For an order request, preview the existing cart and continue checkout if it
+matches. For cart-only inspection, fetch its details. If the user chooses to
+replace the cart, delete it with the confirmation below.
 
 ```json
 {

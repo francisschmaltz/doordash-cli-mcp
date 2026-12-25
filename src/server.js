@@ -56,7 +56,6 @@ const { app, mcpHandler, closeBrowserSignIn } = createDoorDashApp({
   credentialManager,
   adminAccessToken: ADMIN_ACCESS_TOKEN,
   browserUrl: process.env.DD_MCP_BROWSER_URL || `http://127.0.0.1:${PORT}`,
-  toolPrefix: process.env.DD_MCP_TOOL_PREFIX,
   cliTimeoutMs: CLI_TIMEOUT_MS
 });
 

@@ -43,7 +43,7 @@ test("missing and expired credentials stop before any CLI execution", async () =
       error.details.code === "DOORDASH_AUTH_REQUIRED" && error.details.commandStarted === false);
     const status = await credentials.status();
     assert.equal(status.authenticated, false);
-    assert.match(status.message, /doordash_auth/);
+    assert.match(status.message, /Start DoorDash browser sign-in with start_browser_sign_in: true/);
   }
   assert.equal(calls, 0);
 });
