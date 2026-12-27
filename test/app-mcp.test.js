@@ -93,6 +93,8 @@ test("MCP guidance uses current tool definitions while calls and recovery fields
   });
   assert.match(initialized.result.instructions, /exact function names in the current tool definitions/);
   assert.match(initialized.result.instructions, /including any prefix shown there/);
+  assert.match(initialized.result.instructions, /\n\n\[ios-card-recap\]: #a1b2c3d4e5f6\n\n/);
+  assert.match(initialized.result.instructions, /\n\n\[ios-card-end\]: #a1b2c3d4e5f6\n\n/);
 
   const { body: listed } = await mcpRequest(mcpHandler, auth, "tools/list", {}, 2);
   const tools = listed.result.tools;
@@ -3565,6 +3567,7 @@ test("typed tools return concise text and normalized structured content", async 
   );
   assert.equal(response.body.result.content.length, 2);
   assert.equal(response.body.result.structuredContent.kind, "store_search");
+  assert.match(response.body.result.structuredContent.ios_recap_id, /^[0-9a-f]{12}$/);
   assert.equal(
     response.body.result.structuredContent.stores[0].store_id,
     "928163"

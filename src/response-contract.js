@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import * as z from "zod/v4";
 
 export const RESPONSE_SCHEMA = "doordash-cli";
@@ -7,6 +8,12 @@ export const ORDER_HISTORY_LIMIT = 100;
 const optionalString = z.string().optional();
 const optionalNumber = z.number().finite().optional();
 const optionalBoolean = z.boolean().optional();
+const recapIDSchema = z.string().regex(/^[0-9a-f]{12}$/).optional();
+const nativeCardKinds = new Set([
+  "store_search", "store_details", "menu", "item_details", "item_search",
+  "grocery_list", "cart", "cart_list", "reorder", "order_list",
+  "order_preview", "receipt", "order_status", "order_submit", "checkout_link"
+]);
 
 export const moneySchema = z.number().finite();
 
@@ -172,6 +179,7 @@ function cardSchema(kind, fields) {
     version: z.literal(RESPONSE_SCHEMA_VERSION),
     kind: z.literal(kind),
     ...fields,
+    ...(nativeCardKinds.has(kind) ? { ios_recap_id: recapIDSchema } : {}),
     warnings: z.array(z.string()).optional()
   });
 }
@@ -4054,8 +4062,9 @@ export function toOrderReceiptBatchResult(receipts) {
   const errors = [];
   const warnings = [];
   for (const { orderUuid, result } of receipts) {
-    const { schema, version, kind, error, warnings: receiptWarnings, ...order } =
-      result.structuredContent;
+    const {
+      schema, version, kind, error, ios_recap_id, warnings: receiptWarnings, ...order
+    } = result.structuredContent;
     if (error) {
       errors.push({ order_uuid: orderUuid, ...error });
     } else {
@@ -4301,6 +4310,12 @@ export function summarizeResponse(value) {
 
 export function toToolResult(structuredContent, { isError = false } = {}) {
   const resultIsError = isError || Boolean(structuredContent.error);
+  const status = classifyOrderStatus(structuredContent.status);
+  const canRecap = nativeCardKinds.has(structuredContent.kind) &&
+    !resultIsError && !status.failed && status.status !== "action_required";
+  const payload = canRecap
+    ? { ...structuredContent, ios_recap_id: randomBytes(6).toString("hex") }
+    : structuredContent;
   const warningText = structuredContent.warnings?.length
     ? ` ${structuredContent.warnings.join(" ")}`
     : "";
@@ -4311,12 +4326,12 @@ export function toToolResult(structuredContent, { isError = false } = {}) {
     },
     {
       type: "text",
-      text: JSON.stringify(structuredContent)
+      text: JSON.stringify(payload)
     }
   ];
   return {
     content,
-    structuredContent,
+    structuredContent: payload,
     ...(resultIsError ? { isError: true } : {})
   };
 }

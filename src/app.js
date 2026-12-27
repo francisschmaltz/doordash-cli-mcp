@@ -62,8 +62,17 @@ const LOGIN_PATH = path.join(PUBLIC_DIR, "login.html");
 const LOGIN_SCRIPT_PATH = path.join(PUBLIC_DIR, "login.js");
 const STYLES_PATH = path.join(PUBLIC_DIR, "styles.css");
 const SERVER_VERSION = "0.6.0";
-const MCP_INSTRUCTIONS =
-  "Use the exact function names in the current tool definitions, including any prefix shown there. If a result includes recovery_tool, match that canonical name to the corresponding function in the current definitions and follow the result's recovery instructions.";
+const MCP_INSTRUCTIONS = `Use the exact function names in the current tool definitions, including any prefix shown there. If a result includes recovery_tool, match that canonical name to the corresponding function in the current definitions and follow the result's recovery instructions.
+
+NATIVE CARD RECAPS: When a successful tool result for the current reply includes ios_recap_id, write a complete reply for readers on the web. Mark a recap that only repeats facts displayed by that card so iOS can hide the duplicate when it displays the matching card. Copy ios_recap_id exactly into both marker lines, replacing the example ID below. Put each marker on its own line with a blank line before and after it, outside any code fence. Use a separate pair for each card. Keep recommendations, caveats, prices and fees relevant to approval, required choices, warnings, links for checkout or tracking, and actionable next steps outside the markers. Leave ordinary prose unmarked when a tool result has no ios_recap_id. Example:
+
+[ios-card-recap]: #a1b2c3d4e5f6
+
+The first two matches are pizza restaurants.
+
+[ios-card-end]: #a1b2c3d4e5f6
+
+I'd pick the closer one if you need it soon.`;
 
 
 function safeErrorResult(error) {

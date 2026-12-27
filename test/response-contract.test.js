@@ -120,6 +120,9 @@ const fixtures = new Map([
 ]);
 
 test("every response contract validates its compact success response", () => {
+  const kindsWithoutCards = new Set([
+    "credential_status", "address_list", "address_update", "cart_mutation", "payment_methods"
+  ]);
   for (const contract of new Set(Object.values(contracts))) {
     assert.equal(
       fixtures.has(contract),
@@ -139,8 +142,16 @@ test("every response contract validates its compact success response", () => {
     assert.equal(result.content[0].type, "text");
     assert.match(result.content[0].text, /\S/);
     assert.equal(result.content[1].type, "text");
-    assert.deepEqual(JSON.parse(result.content[1].text), projected);
-    assert.deepEqual(result.structuredContent, projected);
+    assert.deepEqual(JSON.parse(result.content[1].text), result.structuredContent);
+    assert.deepEqual(contract.outputSchema.parse(result.structuredContent), result.structuredContent);
+    const { ios_recap_id, ...originalPayload } = result.structuredContent;
+    assert.deepEqual(originalPayload, projected);
+    if (kindsWithoutCards.has(contract.kind)) {
+      assert.equal(ios_recap_id, undefined, contract.kind);
+    } else {
+      assert.match(ios_recap_id, /^[0-9a-f]{12}$/, contract.kind);
+      assert.notEqual(ios_recap_id, toToolResult(projected).structuredContent.ios_recap_id);
+    }
     assert.equal("isError" in result, false);
   }
 });
@@ -189,6 +200,18 @@ test("errors are readable and include JSON for clients that ignore structuredCon
     assert.equal(result.content[1].type, "text");
     assert.deepEqual(JSON.parse(result.content[1].text), failure);
   }
+});
+
+test("order problems and explicitly failed results omit recap IDs", () => {
+  for (const status of ["failed", "order_declined", "cancelled", "not_found", "action_required"]) {
+    const projected = projectWithContract(contracts.orderStatus, { order_uuid: "order-1", status });
+    assert.deepEqual(toToolResult(projected).structuredContent, projected);
+  }
+
+  const projected = projectWithContract(contracts.storeSearch, { stores: [] });
+  const result = toToolResult(projected, { isError: true });
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredContent, projected);
 });
 
 test("mutation errors are non-retryable unless a contract explicitly says otherwise", () => {
