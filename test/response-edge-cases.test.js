@@ -335,18 +335,6 @@ test("submit recognizes a nested terminal order status at app level", async () =
       if (args[0] === "order" && args[1] === "preview") {
         return cliResult(preview());
       }
-      if (args[0] === "payment-method") {
-        return cliResult({
-          default_payment_method_id: "pm-1",
-          cards: [
-            {
-              payment_method_id: "pm-1",
-              brand: "Visa",
-              last4: "4242"
-            }
-          ]
-        });
-      }
       if (args[0] === "order" && args[1] === "submit") {
         return cliResult({
           success: true,
@@ -400,9 +388,8 @@ test("submit recognizes a nested terminal order status at app level", async () =
           tipCents: 500,
           tipConfirmed: true,
           paymentConfirmation: {
-            type: "card",
-            brand: "Visa",
-            last4: "4242"
+            type: "account_default",
+            acknowledgement: "USE ACCOUNT DEFAULT"
           },
           confirmation: "PLACE ORDER",
           fulfillment: "delivery",

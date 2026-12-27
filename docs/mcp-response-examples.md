@@ -10,10 +10,9 @@ a compact, versioned object:
 - On a typed error, `isError` is `true` and `structuredContent.error` contains
   `code`, `message`, `retryable: false`, and optional concrete recovery fields.
 
-The advertised schemas are shallow on purpose: they expose the fields needed
-for chaining tools without copying the full response grammar into every tool
-definition. The server still validates each result against its strict internal
-contract before returning it.
+The advertised schemas expose fields needed for chaining tools. Cart add,
+remove, and show each use a compact schema for cart and item handoff. The server
+validates each result against its strict internal contract before returning it.
 
 Open WebUI caches these schemas. Disconnect and reconnect the MCP integration
 after deploying a contract change, then start a new chat.
@@ -64,6 +63,7 @@ The wire contract has one value per fact:
 
 | Tool | `kind` |
 | --- | --- |
+| `doordash_auth` | `credential_status` |
 | `list_addresses` | `address_list` |
 | `set_default_address` | `address_update` |
 | `build_grocery_list` | `grocery_list` |
@@ -72,43 +72,36 @@ The wire contract has one value per fact:
 | `get_item_details` | `item_details` |
 | `get_menu` | `menu` |
 | `search_restaurants` | `store_search` |
-| `get_store_details` | `store_details` |
 | `add_cart_items` | `cart` |
 | `delete_cart` | `cart_mutation` |
 | `list_carts` | `cart_list` |
 | `remove_cart_item` | `cart` |
 | `show_cart` | `cart` |
-| `create_checkout_link` | `checkout_link` |
 | `list_orders` | `order_list` |
 | `preview_order` | `order_preview` |
-| `get_receipt` | `receipt` |
 | `reorder` | `reorder` |
 | `order_status` | `order_status` |
-| `list_payment_methods` | `payment_methods` |
 | `order_submit` | `order_submit` |
 
 ## Kind payloads
 
 | `kind` | Payload after `schema`, `version`, and `kind` |
 | --- | --- |
+| `credential_status` | DoorDash sign-in status and an optional sign-in URL |
 | `address_list` | `addresses` |
 | `address_update` | Required `address_id` and optional `message` |
 | `grocery_list` | Store, resolved `items`, optional alternatives and address |
 | `item_search` | Search groups containing `query` and `items` |
 | `store_search` | `stores` and optional `truncation` |
-| `store_details` | `store` |
 | `menu` | Store, `menu_id`, `items`, optional categories and truncation |
 | `item_details` | `item` and optional store and `menu_id` |
 | `cart` | Cart ID, store, items, optional line truncation, fulfillment, checkout link, and optional item errors |
 | `cart_list` | `carts` and optional `truncation` |
 | `cart_mutation` | Required `cart_uuid` and optional `message` |
-| `checkout_link` | Cart ID and upstream `checkout_url` |
-| `order_list` | Orders or compact order references, optional `next_offset`, truncation, and batch `receipt_errors` |
+| `order_list` | Orders or compact order references, optional `next_offset` and truncation, plus `receipt_lookup: true` and optional `receipt_errors` for explicit receipt lookups |
 | `order_preview` | Current quote, pricing, ETA, optional tip/work data, and required `submit_context` |
-| `receipt` | Final order and pricing |
 | `reorder` | Hydrated new cart, source total before tip when available, and any item, quantity, or modifier differences |
 | `order_status` | Current order status and any upstream tracking URL |
-| `payment_methods` | Masked `cards` |
 | `order_submit` | Confirmed items, pricing, tip, ETA, status, and upstream links |
 
 ## Store search
@@ -554,11 +547,11 @@ each response. For unfiltered pages of 10, the server requests up to 11 then
 returning at most 10. The CLI can supply up to 100 orders from a date window of
 up to 365 days. New orders can shift the offsets between requests.
 
-Use `get_receipt` with `{"order_uuid":"order-789"}` for one receipt. For a batch,
-call `list_orders` with `{"order_uuids":["order-789","order-788"]}` and omit the
-history arguments. Supply up to 10 distinct IDs. Each ID uses one direct CLI
-receipt lookup. Successful lookups appear in `orders` with their itemized
-details. `receipt_errors` identifies any IDs whose lookup failed.
+Call `list_orders` with `{"order_uuids":["order-789"]}` for an itemized receipt.
+Supply up to 10 distinct IDs for a batch and omit the history arguments. Each
+ID uses one direct CLI receipt lookup. The response includes
+`receipt_lookup: true`, itemized receipts in `orders`, and `receipt_errors`
+for any IDs whose lookup failed.
 
 ## Order preview
 
@@ -572,13 +565,13 @@ added afterward.
 
 A direct request such as “Reorder my last Taco Bell. $6 tip.” counts as approval
 if the preview matches the request and the price is as expected. Use the
-DoorDash account default for personal payment unless the user requests another
-method. Ask once if choices are missing, items or modifiers differ, the price
-changed substantially or cannot be verified for a reorder, a price limit
-was exceeded, or the address or fulfillment is unexpected. The readable
-preview explains the submit arguments. Input validation reports missing fields
-before any purchase command or submission record. Fix all reported fields
-before retrying.
+DoorDash account default for personal payment. For a different personal payment
+method, direct the user to the DoorDash app. Ask once if choices are missing,
+items or modifiers differ, the price changed substantially or cannot be
+verified for a reorder, a price limit was exceeded, or the address or
+fulfillment is unexpected. The readable preview explains the submit arguments.
+Input validation reports missing fields before any purchase command or
+submission record. Fix all reported fields before retrying.
 
 Omit the `preview_order` input `fulfillment` to preserve the cart's current
 mode. Passing `delivery` or `pickup` explicitly changes it.
@@ -588,7 +581,7 @@ mode. Passing `delivery` or `pickup` explicitly changes it.
   "content": [
     {
       "type": "text",
-      "text": "DoorDash order preview from Example Pizza: 1 item, $25.01 before tip, 20-30 min. A direct request to place or reorder with a stated tip is approval when the preview matches. Ask once about any missing choices, item or modifier changes, a substantial price change, an unverifiable reorder price, an exceeded price limit, or an unexpected address or fulfillment. To submit, copy ALL submit_context fields unchanged, including preview_token and apply_credits. Add the user's tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. For personal payment, use payment_confirmation: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} unless the user requested another payment method. Do not repeat unchanged failed calls."
+      "text": "DoorDash order preview from Example Pizza: 1 item, $25.01 before tip, 20-30 min. A direct request to place or reorder with a stated tip is approval when the preview matches. Ask once about any missing choices, item or modifier changes, a substantial price change, an unverifiable reorder price, an exceeded price limit, or an unexpected address or fulfillment. To submit, copy ALL submit_context fields unchanged, including preview_token and apply_credits. Add the user's tip in dollars, tip_confirmed: true, confirmation: \"PLACE ORDER\", and payment_confirmation as an OBJECT, never a string. For personal payment, use payment_confirmation: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"}. If the user wants to pay with a different card, direct them to the DoorDash app. Do not repeat unchanged failed calls."
     },
     {
       "type": "text",
@@ -771,16 +764,6 @@ checks status once. If the order is pending, report it as pending.
 }
 ```
 
-## Saved cards
-
-List payment methods when the user asks to see their saved cards. For
-example, the readable result may say “1 masked DoorDash card. Default: Visa
-ending in 4242.”
-
-To confirm a specific default card, copy `brand` and `last4` from the returned
-`is_default` card after the user approves it. In this example, set
-`payment_confirmation` to `{"type":"card","brand":"Visa","last4":"4242"}`.
-
 ## Safe reorder
 
 Reorder once with `{"order_uuid":"order-789"}`. Before writing, the
@@ -795,40 +778,16 @@ tip to the reorder result's `source_total_before_tip` when available. If
 hydration fails or the tool reports an unknown mutation outcome, perform its
 one inspection action before taking any further action.
 
-## Checkout link
-
-Create a checkout link when the user asks for one or wants to finish in the
-browser. For MCP checkout, continue to the order preview.
-
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "DoorDash checkout: https://www.doordash.com/checkout/cart-123"
-    },
-    {
-      "type": "text",
-      "text": "{\"schema\":\"doordash-cli\",\"version\":1,\"kind\":\"checkout_link\",\"cart_uuid\":\"cart-123\",\"checkout_url\":\"https://www.doordash.com/checkout/cart-123\"}"
-    }
-  ],
-  "structuredContent": {
-    "schema": "doordash-cli",
-    "version": 1,
-    "kind": "checkout_link",
-    "cart_uuid": "cart-123",
-    "checkout_url": "https://www.doordash.com/checkout/cart-123"
-  }
-}
-```
-
 ## Error
 
 Typed errors are the error branch of the advertised `outputSchema`. They are
-never safe to retry unchanged. When recovery is available,
+never safe to retry unchanged. When an MCP tool can recover the operation,
 `recovery_tool` gives the canonical MCP tool name, and `recovery_arguments`
 gives its arguments. Match the canonical name to a function in the client's
 current tool definitions and call it once with those arguments.
+
+When checkout requires the DoorDash app, the error message directs the user
+there.
 
 Unknown mutation outcomes use the same rule: inspect once with the returned
 tool. Cart mutations recover through `show_cart`, reorders through

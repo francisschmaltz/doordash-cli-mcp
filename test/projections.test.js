@@ -937,7 +937,7 @@ test("pickup preview uses a null delivery address in submit_context", () => {
   assert.equal(projected.submit_context.expected_delivery_address, null);
 });
 
-test("oversized previews require browser checkout instead of partial confirmation", () => {
+test("oversized previews require checkout in the DoorDash app", () => {
   let error;
   try {
     projectWithContract(contracts.orderPreview, {
@@ -967,10 +967,9 @@ test("oversized previews require browser checkout instead of partial confirmatio
   assert.equal(error?.code, "PREVIEW_TOO_LARGE");
   const projected = errorEnvelope(contracts.orderPreview, error);
   assert.equal(projected.error.code, "PREVIEW_TOO_LARGE");
-  assert.equal(projected.error.recovery_tool, "create_checkout_link");
-  assert.deepEqual(projected.error.recovery_arguments, {
-    cart_uuid: "cart-oversized"
-  });
+  assert.match(projected.error.message, /DoorDash app/);
+  assert.equal(projected.error.recovery_tool, undefined);
+  assert.equal(projected.error.recovery_arguments, undefined);
 });
 
 test("combined taxes-and-fees stays one pricing line", () => {
@@ -1364,7 +1363,7 @@ test("upstream structural drift becomes a typed contract error", () => {
   assert.equal("summary" in projected, false);
 });
 
-test("order statuses and restricted-item recovery remain actionable", () => {
+test("order statuses preserve tracking links", () => {
   for (const status of [
     "pending",
     "successful",
@@ -1384,32 +1383,6 @@ test("order statuses and restricted-item recovery remain actionable", () => {
       "https://www.doordash.test/orders/12345"
     );
   }
-
-  const error = new Error(
-    "This order contains a restricted item and must be finished in the browser."
-  );
-  error.details = {
-    data: {
-      structuredContent: {
-        error: {
-          code: "AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED",
-          cart_uuid: "cart-123"
-        }
-      }
-    }
-  };
-  const projected = errorEnvelope(contracts.orderSubmit, error);
-  assert.equal(
-    projected.error.code,
-    "AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED"
-  );
-  assert.equal(
-    projected.error.recovery_tool,
-    "create_checkout_link"
-  );
-  assert.deepEqual(projected.error.recovery_arguments, {
-    cart_uuid: "cart-123"
-  });
 });
 
 test("payment projection omits internal payment identifiers", () => {

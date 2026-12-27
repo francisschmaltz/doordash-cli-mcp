@@ -434,7 +434,7 @@ function createTokenRecord(token) {
   checkbox.type = "checkbox";
 
   const permissionText = document.createElement("span");
-  permissionText.textContent = "Allow purchasing and card details";
+  permissionText.textContent = "Allow purchasing";
   permission.append(checkbox, permissionText);
 
   const revoke = document.createElement("button");
@@ -481,7 +481,7 @@ function updateTokenRecord(record, token) {
   );
   record.checkbox.setAttribute(
     "aria-label",
-    `Allow purchasing and card details for ${token.name}`
+    `Allow purchasing for ${token.name}`
   );
   record.checkbox.checked =
     pending?.type === "permission" ? pending.desired : token.allowPurchases;
@@ -746,7 +746,7 @@ async function updateTokenPermission(record, allowPurchases) {
   } catch (error) {
     setSecurityError(
       new Error(
-        `Purchasing and card details weren’t updated for “${token.name}”. ${error.message}`
+        `Purchase access wasn’t updated for “${token.name}”. ${error.message}`
       )
     );
     await requestRefresh({ afterCurrent: true });

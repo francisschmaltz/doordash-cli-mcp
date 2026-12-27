@@ -167,10 +167,6 @@ export function showCartArgs({ cartUuid }) {
   return ["cart", "show", "--cart-uuid", cartUuid];
 }
 
-export function checkoutLinkArgs({ cartUuid }) {
-  return ["order", "checkout-url", "--cart-uuid", cartUuid];
-}
-
 export function listOrdersArgs({ max, days }) {
   return [
     "order",
@@ -200,7 +196,6 @@ export function previewOrderArgs({
   booleanFlag(args, "--no-apply-credits", !applyCredits);
   return args;
 }
-
 export function receiptArgs({ orderUuid }) {
   return ["order", "receipt", "--order-uuid", orderUuid];
 }
@@ -245,8 +240,4 @@ export function submitOrderArgs({
   option(args, "--expense-notes", expenseNotes);
   booleanFlag(args, "--no-apply-credits", !applyCredits);
   return args;
-}
-
-export function listPaymentMethodsArgs() {
-  return ["payment-method", "list"];
 }

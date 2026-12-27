@@ -170,6 +170,7 @@ const contractErrorSchema = z.object({
 const orderListMetadata = {
   truncation: truncationSchema.optional(),
   next_offset: z.number().int().min(1).max(ORDER_HISTORY_LIMIT - 1).optional(),
+  receipt_lookup: z.literal(true).optional(),
   receipt_errors: z.array(contractErrorSchema.extend({ order_uuid: z.string() })).optional()
 };
 
@@ -650,14 +651,14 @@ function modifierGroups(
   }
   if (depth >= limits.depth) {
     throw new UpstreamSchemaError(
-      "DoorDash modifier data exceeded the safe MCP size limit. No cart change was made; use DoorDash checkout instead of retrying this item."
+      "DoorDash modifier data exceeded the safe MCP size limit. No cart change was made. Use the DoorDash app for this item."
     );
   }
   assertObjectArray(value, "modifier groups");
   state.groups += value.length;
   if (state.groups > limits.groups) {
     throw new UpstreamSchemaError(
-      "DoorDash modifier data exceeded the safe MCP size limit. No cart change was made; use DoorDash checkout instead of retrying this item."
+      "DoorDash modifier data exceeded the safe MCP size limit. No cart change was made. Use the DoorDash app for this item."
     );
   }
   return value.map((entry) => {
@@ -677,7 +678,7 @@ function modifierGroups(
     state.options += optionValues.length;
     if (state.options > limits.options) {
       throw new UpstreamSchemaError(
-        "DoorDash modifier data exceeded the safe MCP size limit. No cart change was made; use DoorDash checkout instead of retrying this item."
+        "DoorDash modifier data exceeded the safe MCP size limit. No cart change was made. Use the DoorDash app for this item."
       );
     }
     const minimum = numberValue(
@@ -714,7 +715,7 @@ function modifierGroups(
               );
               if (!optionId) {
                 throw new UpstreamSchemaError(
-                  "DoorDash modifier data omitted an option_id. No cart change was made; use DoorDash checkout instead of guessing or retrying this item."
+                  "DoorDash modifier data omitted an option_id. No cart change was made. Use the DoorDash app for this item."
                 );
               }
               const nestedGroups = modifierGroups(
@@ -2840,7 +2841,7 @@ function previewProject(data) {
   );
   if (previewItemCount > 100) {
     throw new DoorDashOperationError(
-      "DoorDash order preview contains more than 100 item lines. MCP submission is disabled for this cart; finish in browser checkout.",
+      "DoorDash order preview contains more than 100 item lines. Finish checkout in the DoorDash app.",
       {
         code: "PREVIEW_TOO_LARGE",
         details: {
@@ -3493,28 +3494,13 @@ const publicCartItemSchema = z.looseObject({
   selected_options: z.array(publicSelectedOptionSchema).optional()
 });
 
-const publicFailedLineSchema = z.looseObject({
-  item_id: optionalString,
-  menu_id: optionalString,
-  name: optionalString,
-  quantity: optionalNumber,
-  selected_options: z.array(publicSelectedOptionSchema).optional()
-});
-
 const publicItemErrorSchema = z.looseObject({
   request_index: z.number().int().nonnegative().optional(),
-  item: publicFailedLineSchema,
+  item: z.looseObject({}),
   message: optionalString,
-  modifier_groups: z.array(publicModifierGroupSchema).optional(),
+  modifier_groups: z.array(z.looseObject({})).optional(),
   ambiguous: z.literal(true).optional(),
-  candidates: z
-    .array(
-      z.looseObject({
-        request_index: z.number().int().nonnegative(),
-        item: publicFailedLineSchema
-      })
-    )
-    .optional()
+  candidates: z.array(z.looseObject({})).optional()
 });
 
 const publicStoreReferenceSchema = z.looseObject({
@@ -3532,12 +3518,6 @@ const publicAddressSchema = z.looseObject({
   address_id: z.string(),
   label: optionalString,
   address: optionalString,
-  is_default: optionalBoolean
-});
-
-const publicPaymentCardSchema = z.looseObject({
-  brand: z.string(),
-  last4: z.string(),
   is_default: optionalBoolean
 });
 
@@ -3610,8 +3590,6 @@ function publicSuccessFields(kind) {
         stores: z.array(publicStoreReferenceSchema),
         truncation: truncationSchema.optional()
       };
-    case "store_details":
-      return { store: publicStoreReferenceSchema };
     case "menu":
       return {
         menu_id: z.string(),
@@ -3651,11 +3629,6 @@ function publicSuccessFields(kind) {
       };
     case "cart_mutation":
       return { cart_uuid: z.string() };
-    case "checkout_link":
-      return {
-        cart_uuid: optionalString,
-        checkout_url: z.string()
-      };
     case "order_list":
       return {
         orders: z.array(publicOrderReferenceSchema.extend({
@@ -3678,13 +3651,6 @@ function publicSuccessFields(kind) {
         work_benefits: publicWorkBenefitsSchema.optional(),
         submit_context: submitContextSchema
       };
-    case "receipt":
-      return {
-        order_uuid: optionalString,
-        items: z.array(publicCartItemSchema),
-        items_truncation: truncationSchema.optional(),
-        pricing: publicPricingSchema
-      };
     case "reorder":
       return {
         cart_uuid: z.string(),
@@ -3701,8 +3667,6 @@ function publicSuccessFields(kind) {
         order_uuid: optionalString,
         status: z.string()
       };
-    case "payment_methods":
-      return { cards: z.array(publicPaymentCardSchema) };
     case "order_submit":
       return {
         order_uuid: z.string(),
@@ -3766,19 +3730,15 @@ const toolContracts = {
   get_item_details: contracts.itemDetails,
   get_menu: contracts.menu,
   search_restaurants: contracts.storeSearch,
-  get_store_details: contracts.storeDetails,
   add_cart_items: contracts.cart,
   delete_cart: contracts.cartMutation,
   list_carts: contracts.cartList,
   remove_cart_item: contracts.cart,
   show_cart: contracts.cart,
-  create_checkout_link: contracts.checkoutLink,
   list_orders: contracts.orderList,
   preview_order: contracts.orderPreview,
-  get_receipt: contracts.receipt,
   reorder: contracts.reorder,
   order_status: contracts.orderStatus,
-  list_payment_methods: contracts.paymentMethods,
   order_submit: contracts.orderSubmit
 };
 
@@ -3940,13 +3900,6 @@ function recoveryFor(error, code) {
       return cartUuid
         ? { tool: "show_cart", arguments: { cart_uuid: cartUuid } }
         : undefined;
-    case "PREVIEW_TOO_LARGE":
-      return cartUuid
-        ? {
-            tool: "create_checkout_link",
-            arguments: { cart_uuid: cartUuid }
-          }
-        : undefined;
     case "ACTIVE_CART_EXISTS":
       return cartUuid
         ? { tool: "show_cart", arguments: { cart_uuid: cartUuid } }
@@ -3976,20 +3929,11 @@ function recoveryFor(error, code) {
         : { tool: "list_orders", arguments: {} };
     case "SUBMISSION_OUTCOME_UNKNOWN":
       return { tool: "list_orders", arguments: {} };
-    case "SUBMISSION_REJECTED":
-      return cartUuid
-        ? {
-            tool: "create_checkout_link",
-            arguments: { cart_uuid: cartUuid }
-          }
-        : undefined;
     case "ORDER_PREVIEW_CHANGED":
     case "WORK_BUDGET_CHANGED":
       return previewArguments
         ? { tool: "preview_order", arguments: previewArguments }
         : undefined;
-    case "PAYMENT_METHOD_CHANGED":
-      return { tool: "list_payment_methods", arguments: {} };
     case "DEFAULT_ADDRESS_MISSING":
     case "DEFAULT_ADDRESS_COORDINATES_MISSING":
       return { tool: "list_addresses", arguments: {} };
@@ -3998,13 +3942,6 @@ function recoveryFor(error, code) {
         ? {
             tool: "get_menu",
             arguments: { store_id: storeId }
-          }
-        : undefined;
-    case "AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED":
-      return cartUuid
-        ? {
-            tool: "create_checkout_link",
-            arguments: { cart_uuid: cartUuid }
           }
         : undefined;
     default:
@@ -4076,6 +4013,7 @@ export function toOrderReceiptBatchResult(receipts) {
   }
   const value = card("order_list", {
     orders,
+    receipt_lookup: true,
     ...(errors.length ? { receipt_errors: errors } : {})
   }, warnings);
   return toToolResult(validateResponse(contracts.orderList, value), {
@@ -4189,7 +4127,7 @@ function summarizeCartErrors(value) {
           : "First list the active carts."
       } Compare the candidate request lines with the cart. Add only a confirmed missing variant.`
     : blocked
-      ? "No cart changes were made. At least one item cannot be added safely through MCP. Choose a different item or use DoorDash checkout; do not retry unchanged."
+      ? "No cart changes were made. At least one item cannot be added safely through MCP. Choose a different item or use the DoorDash app. Do not retry unchanged."
     : partial
       ? `Partial cart update: ${plural(addedLineCount, "cart line")} added and ${plural(itemErrors.length, "line")} failed. Never resend an added line or the full original batch. ${
           value.cart_uuid
@@ -4252,20 +4190,26 @@ export function summarizeResponse(value) {
     case "checkout_link":
       return `DoorDash checkout: ${value.checkout_url}`;
     case "order_list": {
-      const next = value.next_offset === undefined
-        ? ""
-        : ` For the next page of order history, use offset ${value.next_offset} with the same max, days, store, and summary.`;
-      const failures = value.receipt_errors?.length;
-      const errors = failures
-        ? ` ${plural(failures, "requested receipt")} unavailable. See receipt_errors.`
+      if (value.receipt_lookup) {
+        const failures = value.receipt_errors?.length;
+        const errors = failures
+          ? ` ${plural(failures, "requested receipt")} unavailable. See receipt_errors.`
+          : "";
+        if (value.orders.length === 1 && !failures) {
+          return summarizeResponse({ ...value.orders[0], kind: "receipt" });
+        }
+        return `Found ${plural(value.orders.length, "DoorDash receipt")}.${errors}`;
+      }
+      const next = value.next_offset !== undefined
+        ? ` For the next page of order history, use offset ${value.next_offset} with the same max, days, store, and summary.`
         : "";
-      return `${plural(value.orders.length, "DoorDash order")} in history.${next}${errors}`;
+      return `${plural(value.orders.length, "DoorDash order")} in history.${next}`;
     }
     case "order_preview": {
       const total = dollarText(value.pricing?.total_before_tip);
       const payment = value.submit_context.budget_id
         ? "Use payment_confirmation: {type: \"work_budget\", name} with the confirmed selected budget's name; copy work_benefits.team_id and the selected budget's team_account_id when present, and ask for any required expense details."
-        : "For personal payment, use payment_confirmation: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"} unless the user requested another payment method.";
+        : "For personal payment, use payment_confirmation: {type: \"account_default\", acknowledgement: \"USE ACCOUNT DEFAULT\"}. If the user wants to pay with a different card, direct them to the DoorDash app.";
       const pin = value.submit_context.pin_handoff_required
         ? " Include acceptance of handing the delivery PIN to the Dasher with any other questions, then add pin_handoff_acknowledged: true after approval."
         : "";

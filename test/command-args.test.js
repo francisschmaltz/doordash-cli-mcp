@@ -3,7 +3,6 @@ import test from "node:test";
 
 import {
   addCartItemsArgs,
-  checkoutLinkArgs,
   listOrdersArgs,
   previewOrderArgs,
   removeCartItemArgs,
@@ -50,15 +49,6 @@ test("builds cart inspection and mutation arguments", () => {
       "line-42"
     ]
   );
-});
-
-test("builds checkout link arguments", () => {
-  assert.deepEqual(checkoutLinkArgs({ cartUuid: "cart-123" }), [
-    "order",
-    "checkout-url",
-    "--cart-uuid",
-    "cart-123"
-  ]);
 });
 
 test("builds nested additive cart arguments", () => {

@@ -126,7 +126,7 @@ test("MCP guidance uses current tool definitions while calls and recovery fields
   assert.deepEqual(JSON.parse(content[1].text), structuredContent);
 });
 
-test("purchase tools appear only for tokens with the checkbox enabled", async () => {
+test("order submission appears only for tokens with purchasing enabled", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
@@ -146,7 +146,7 @@ test("purchase tools appear only for tokens with the checkbox enabled", async ()
     {}
   );
   const safeNames = safeList.body.result.tools.map((tool) => tool.name);
-  assert.equal(safeNames.includes("list_payment_methods"), false);
+  assert.equal(safeNames.length, 18);
   assert.equal(safeNames.includes("order_submit"), false);
   for (const tool of safeList.body.result.tools) {
     assertTypedOutputSchema(tool);
@@ -161,22 +161,27 @@ test("purchase tools appear only for tokens with the checkbox enabled", async ()
     2
   );
   const purchaseNames = purchaseList.body.result.tools.map((tool) => tool.name);
-  assert.equal(purchaseNames.length, 23);
+  assert.deepEqual(purchaseNames, [...safeNames, "order_submit"]);
   assert.ok(
-    JSON.stringify(purchaseList.body.result.tools).length < 60_000,
-    "purchase-enabled tools/list should stay below 60 KB"
+    Buffer.byteLength(JSON.stringify(purchaseList.body.result.tools)) < 50_000,
+    "purchase-enabled tools/list should stay below 50 KB"
   );
-  assert.equal(purchaseNames.includes("list_payment_methods"), true);
-  assert.equal(purchaseNames.includes("order_submit"), true);
+  for (const name of [
+    "create_checkout_link",
+    "get_receipt",
+    "get_store_details",
+    "list_payment_methods"
+  ]) {
+    assert.equal(purchaseNames.includes(name), false);
+  }
   const submit = purchaseList.body.result.tools.find(
     (tool) => tool.name === "order_submit"
   );
   assert.match(submit.description, /account_default/);
-  assert.doesNotMatch(submit.description, /list_payment_methods/);
   const submitSchema = submit.inputSchema;
   assert.match(
     JSON.stringify(submitSchema),
-    /Use for personal payment when the user has approved the order and requested no other payment method/
+    /Use for approved personal checkout with the DoorDash account default/
   );
   assert.match(submitSchema.properties.payment_confirmation.description, /Required OBJECT/);
   assert.match(submitSchema.properties.confirmation.description, /after the user approves/);
@@ -208,6 +213,8 @@ test("purchase tools appear only for tokens with the checkbox enabled", async ()
   assert.ok(successSchema("build_grocery_list").properties.available_stores);
   assert.ok(successSchema("add_cart_items").properties.item_errors);
   assert.ok(successSchema("add_cart_items").properties.fulfillment);
+  assert.deepEqual(successSchema("remove_cart_item"), successSchema("add_cart_items"));
+  assert.deepEqual(successSchema("show_cart"), successSchema("add_cart_items"));
   assert.ok(successSchema("preview_order").properties.submit_context);
   assert.ok(successSchema("preview_order").properties.work_benefits);
   assert.ok(successSchema("order_submit").properties.order_uuid);
@@ -453,7 +460,6 @@ test("cart tools instruct callers to satisfy required options and request checko
   assert.match(addTool.description, /preflight error makes no cart change/);
   assert.match(addTool.description, /partial-add result.*never resend/);
   assert.match(addTool.description, /Preview a matching cart/);
-  assert.match(addTool.description, /Create a checkout link only when browser checkout is needed/);
   assert.match(addTool.inputSchema.properties.cart_uuid.description, /server checks it/);
   assert.match(JSON.stringify(addTool.inputSchema), /"option_id"/);
   assert.ok(addTool.inputSchema.properties.items);
@@ -508,22 +514,19 @@ test("cart tools instruct callers to satisfy required options and request checko
     /refuses to merge into a nonempty same-store cart/
   );
   assert.match(reorderTool.description, /returns a verified hydrated cart/);
-  for (const tool of [genericDetailTool, addTool]) {
-    const modifierGroup = Object.values(tool.outputSchema.$defs || {}).find(
-      (schema) =>
-        schema.properties?.options?.items?.properties?.modifier_groups
-    );
-    assert.ok(modifierGroup, `${tool.name} must advertise nested modifiers`);
-    assert.equal(
-      modifierGroup.properties.options.items.properties.option_id.type,
-      "string"
-    );
-    assert.match(
-      modifierGroup.properties.options.items.properties.modifier_groups
-        .items.$ref,
-      /^#\/\$defs\//
-    );
-  }
+  const modifierGroup = Object.values(genericDetailTool.outputSchema.$defs || {}).find(
+    (schema) => schema.properties?.options?.items?.properties?.modifier_groups
+  );
+  assert.ok(modifierGroup, "item details must advertise nested modifiers");
+  assert.equal(
+    modifierGroup.properties.options.items.properties.option_id.type,
+    "string"
+  );
+  assert.match(
+    modifierGroup.properties.options.items.properties.modifier_groups.items.$ref,
+    /^#\/\$defs\//
+  );
+  assert.equal(addTool.outputSchema.$defs, undefined);
 
   await mcpHandler.close();
   store.close();
@@ -967,6 +970,7 @@ test("list_orders gets receipts directly by UUID and preserves successes when a 
   assert.equal(body.result.isError, undefined);
   const history = body.result.structuredContent;
   assert.equal(history.kind, "order_list");
+  assert.equal(history.receipt_lookup, true);
   assert.deepEqual(history.orders.map((order) => order.order_uuid), ["order-2", "order-1"]);
   assert.equal(history.orders[0].pricing.total, 12);
   assert.equal(history.orders[0].items.length, 11);
@@ -976,6 +980,16 @@ test("list_orders gets receipts directly by UUID and preserves successes when a 
   assert.deepEqual(calls.map((args) => args.join(" ")).sort(), orderUuids.map(
     (orderUuid) => `order receipt --order-uuid ${orderUuid}`
   ).sort());
+
+  const { body: single } = await mcpRequest(mcpHandler, auth, "tools/call", {
+    name: "list_orders",
+    arguments: { order_uuids: ["order-1"] }
+  });
+  assert.equal(single.result.isError, undefined);
+  assert.equal(single.result.structuredContent.receipt_lookup, true);
+  assert.deepEqual(single.result.structuredContent.orders, [history.orders[1]]);
+  assert.match(single.result.content[0].text, /DoorDash receipt from Pasta Place/);
+  assert.deepEqual(calls.at(-1), ["order", "receipt", "--order-uuid", "order-1"]);
 });
 
 test("every emitted identifier is accepted by its consuming tool", async () => {
@@ -1011,20 +1025,17 @@ test("every emitted identifier is accepted by its consuming tool", async () => {
       "option_queries"
     ],
     get_menu: ["store_id"],
-    get_store_details: ["store_id"],
     add_cart_items: ["store_id", "menu_id", "cart_uuid"],
     delete_cart: ["cart_uuid", "confirmation"],
     list_carts: ["store_id"],
     remove_cart_item: ["cart_uuid", "cart_item_id"],
     show_cart: ["cart_uuid"],
-    create_checkout_link: ["cart_uuid"],
     list_orders: ["max", "days", "offset", "store", "summary", "order_uuids"],
     preview_order: [
       "cart_uuid",
       "scheduled_time",
       "budget_id"
     ],
-    get_receipt: ["order_uuid"],
     reorder: ["order_uuid"],
     order_status: ["order_uuid"],
     order_submit: [
@@ -1447,7 +1458,7 @@ test("delete_cart requires explicit confirmation before deleting", async () => {
   store.close();
 });
 
-test("add cart returns the cart and creates a browser checkout link only on demand", async () => {
+test("add cart returns the cart with one validated write", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
@@ -1514,12 +1525,6 @@ test("add cart returns the cart and creates a browser checkout link only on dema
           }
         });
       }
-      if (args[0] === "order" && args[1] === "checkout-url") {
-        return cliResult({
-          cart_uuid: "cart-1",
-          checkout_url: "https://www.doordash.test/checkout/cart-1"
-        });
-      }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
@@ -1579,22 +1584,6 @@ test("add cart returns the cart and creates a browser checkout link only on dema
     requestedItems[0].nested_options[1].name,
     "Rotisserie Chicken"
   );
-
-  const checkout = await mcpRequest(
-    mcpHandler,
-    authInfo(store, token.token),
-    "tools/call",
-    { name: "create_checkout_link", arguments: { cart_uuid: cart.cart_uuid } },
-    2
-  );
-  assert.equal(checkout.body.result.isError, undefined);
-  assert.equal(
-    checkout.body.result.structuredContent.checkout_url,
-    "https://www.doordash.test/checkout/cart-1"
-  );
-  assert.deepEqual(calls.slice(3), [
-    ["order", "checkout-url", "--cart-uuid", cart.cart_uuid]
-  ]);
 
   await mcpHandler.close();
   store.close();
@@ -2676,7 +2665,7 @@ test("nested requested options require the complete parent selection path", asyn
   store.close();
 });
 
-test("an on-demand checkout link failure does not repeat a successful add", async () => {
+test("a retired checkout link call cannot touch a cart", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Open WebUI",
@@ -2722,7 +2711,7 @@ test("an on-demand checkout link failure does not repeat a successful add", asyn
           }
         });
       }
-      throw new Error("Checkout link unavailable.");
+      throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
   });
 
@@ -2757,6 +2746,7 @@ test("an on-demand checkout link failure does not repeat a successful add", asyn
     false
   );
 
+  const callsBeforeCheckout = calls.slice();
   const checkout = await mcpRequest(
     mcpHandler,
     authInfo(store, token.token),
@@ -2764,15 +2754,9 @@ test("an on-demand checkout link failure does not repeat a successful add", asyn
     { name: "create_checkout_link", arguments: { cart_uuid: "cart-1" } },
     2
   );
-  assert.equal(checkout.body.result.isError, true);
-  assert.match(
-    checkout.body.result.structuredContent.error.message,
-    /Checkout link unavailable/
-  );
-  assert.equal(
-    calls.filter(([command, action]) => command === "cart" && action === "add-items").length,
-    1
-  );
+  assert.equal(checkout.body.error?.code, -32602);
+  assert.match(checkout.body.error.message, /Tool create_checkout_link not found/);
+  assert.deepEqual(calls, callsBeforeCheckout);
 
   await mcpHandler.close();
   store.close();
@@ -3474,7 +3458,7 @@ test("discovery fails clearly without a usable default address", async () => {
   store.close();
 });
 
-test("permission is rechecked immediately before a dangerous CLI call", async () => {
+test("order_submit rechecks purchase permission from a stale session", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Purchase",
@@ -3496,14 +3480,30 @@ test("permission is rechecked immediately before a dangerous CLI call", async ()
     staleAuth,
     "tools/call",
     {
-      name: "list_payment_methods",
-      arguments: {}
+      name: "order_submit",
+      arguments: {
+        cart_uuid: "cart-1",
+        preview_token: `${"A".repeat(43)}.${"A".repeat(43)}`,
+        expected_total_before_tip: 25,
+        expected_delivery_address: null,
+        tip: 0,
+        tip_confirmed: true,
+        payment_confirmation: {
+          type: "account_default",
+          acknowledgement: "USE ACCOUNT DEFAULT"
+        },
+        confirmation: "PLACE ORDER",
+        fulfillment: "pickup",
+        priority: false,
+        apply_credits: true,
+        pin_handoff_required: false
+      }
     }
   );
   assert.equal(response.body.result.isError, true);
   assert.match(
     response.body.result.structuredContent.error.message,
-    /does not allow checkout or card details/
+    /does not allow order submission/
   );
   assert.equal(cliCalls, 0);
 
@@ -3717,20 +3717,6 @@ test("preview submit_context hands canonical dollars and flags to order_submit",
       if (args[0] === "order" && args[1] === "preview") {
         return cliResult(previewResult);
       }
-      if (args[0] === "payment-method") {
-        return cliResult({
-          default_payment_method_id: "pm-1",
-          cards: [
-            {
-              payment_method_id: "pm-1",
-              brand: "Visa",
-              last4: "4242",
-              exp_month: 12,
-              exp_year: 2030
-            }
-          ]
-        });
-      }
       if (args[0] === "order" && args[1] === "submit") {
         return cliResult({
           success: true,
@@ -3811,9 +3797,8 @@ test("preview submit_context hands canonical dollars and flags to order_submit",
             .amount,
         tip_confirmed: true,
         payment_confirmation: {
-          type: "card",
-          brand: "Visa",
-          last4: "4242"
+          type: "account_default",
+          acknowledgement: "USE ACCOUNT DEFAULT"
         },
         confirmation: "PLACE ORDER",
         scheduled_time: submitContext.scheduled_time,
@@ -4121,7 +4106,7 @@ test("order_submit requires explicit acknowledgement for PIN handoff", async () 
   store.close();
 });
 
-test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () => {
+test("checkout uses the account default with legacy argument aliases", async () => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const token = store.createToken({
     name: "Purchase",
@@ -4166,28 +4151,6 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
           }
         });
       }
-      if (args[0] === "payment-method") {
-        return {
-          data: {
-            payment_methods: [
-              {
-                card_id: "opaque-other-card-id",
-                display_name: "Mastercard ending in 1234",
-                payment_method_type: "mastercard",
-                is_default: false,
-                is_expired: false
-              },
-              {
-                card_id: "opaque-default-card-id",
-                display_name: "Visa ending in 4242",
-                payment_method_type: "visa",
-                is_default: true,
-                is_expired: false
-              }
-            ]
-          }
-        };
-      }
       if (args[0] === "order" && args[1] === "submit") {
         return cliResult({
           success: true,
@@ -4224,21 +4187,6 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
   );
   const previewToken =
     preview.body.result.structuredContent.submit_context.preview_token;
-  const { body: paymentList } = await mcpRequest(
-    mcpHandler,
-    auth,
-    "tools/call",
-    { name: "list_payment_methods", arguments: {} },
-    2
-  );
-  assert.equal(paymentList.result?.isError, undefined, JSON.stringify(paymentList));
-  assert.deepEqual(paymentList.result.structuredContent.cards, [
-    { brand: "Mastercard", last4: "1234", is_default: false },
-    { brand: "Visa", last4: "4242", is_default: true }
-  ]);
-  assert.match(paymentList.result.content[0].text, /Default: Visa ending in 4242/);
-  assert.doesNotMatch(JSON.stringify(paymentList.result), /opaque-.*-card-id/);
-
   const response = await mcpRequest(
     mcpHandler,
     auth,
@@ -4254,9 +4202,8 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
         tipCents: 500,
         tipConfirmed: true,
         paymentConfirmation: {
-          type: "card",
-          brand: "Visa",
-          last4: "4242"
+          type: "account_default",
+          acknowledgement: "USE ACCOUNT DEFAULT"
         },
         confirmation: "PLACE ORDER",
         fulfillment: "delivery",
@@ -4265,7 +4212,7 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
         pinHandoffRequired: false
       }
     },
-    3
+    2
   );
 
   assert.equal(
@@ -4312,9 +4259,7 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
     calls.map((call) => call.args.slice(0, 2).join(" ")),
     [
       "order preview",
-      "payment-method list",
       "order preview",
-      "payment-method list",
       "order submit",
       "order status"
     ]
@@ -4341,9 +4286,8 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
         tipCents: 500,
         tipConfirmed: true,
         paymentConfirmation: {
-          type: "card",
-          brand: "Visa",
-          last4: "4242"
+          type: "account_default",
+          acknowledgement: "USE ACCOUNT DEFAULT"
         },
         confirmation: "PLACE ORDER",
         fulfillment: "delivery",
@@ -4352,7 +4296,7 @@ test("checkout lists and revalidates the dd-cli 0.2.6 default card", async () =>
         pinHandoffRequired: false
       }
     },
-    4
+    3
   );
   assert.equal(duplicate.body.result.isError, true);
   assert.match(

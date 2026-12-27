@@ -132,17 +132,15 @@ function previewResult({
   };
 }
 
-function personalSubmitArgs(context, paymentConfirmation) {
+function personalSubmitArgs(context) {
   return {
     ...context,
     tip: 5,
     tip_confirmed: true,
-    payment_confirmation:
-      paymentConfirmation ||
-      {
-        type: "account_default",
-        acknowledgement: "USE ACCOUNT DEFAULT"
-      },
+    payment_confirmation: {
+      type: "account_default",
+      acknowledgement: "USE ACCOUNT DEFAULT"
+    },
     confirmation: "PLACE ORDER"
   };
 }
@@ -199,7 +197,7 @@ test("Open WebUI validates personal checkout and reports pending after one statu
   assert.match(preview.result.content[0].text, /copy ALL submit_context fields unchanged, including preview_token and apply_credits/);
   assert.match(preview.result.content[0].text, /A direct request to place or reorder with a stated tip is approval when the preview matches/);
   assert.match(preview.result.content[0].text, /Ask once about .*item or modifier changes, a substantial price/);
-  assert.match(preview.result.content[0].text, /payment_confirmation: \{type: "account_default", acknowledgement: "USE ACCOUNT DEFAULT"\} unless the user requested another payment method/);
+  assert.match(preview.result.content[0].text, /payment_confirmation: \{type: "account_default", acknowledgement: "USE ACCOUNT DEFAULT"\}/);
   assert.doesNotMatch(preview.result.content[0].text, /list_payment_methods|create_checkout_link/);
   assert.match(preview.result.content[0].text, /confirmation: "PLACE ORDER"/);
   assert.match(preview.result.content[0].text, /payment_confirmation as an OBJECT, never a string/);
@@ -217,7 +215,7 @@ test("Open WebUI validates personal checkout and reports pending after one statu
     { args: firstAttempt, messages: [/payment_confirmation must be an OBJECT/, /confirmation is required/, /apply_credits is required/] },
     { args: { ...withoutToken, payment_confirmation: "PLACE ORDER" }, messages: [/preview_token is required/, /payment_confirmation must be an OBJECT/] },
     { args: { ...complete, payment_confirmation: "PLACE ORDER" }, messages: [/"PLACE ORDER" belongs only in confirmation/] },
-    { args: { ...complete, payment_confirmation: { type: "card", brand: "Visa" } }, messages: [/last4/] },
+    { args: { ...complete, payment_confirmation: { type: "card", brand: "Visa", last4: "4242" } }, messages: [/payment_confirmation must be an OBJECT/] },
     { args: { ...complete, payment_confirmation: { type: "account_default" } }, messages: [/acknowledgement/, /USE ACCOUNT DEFAULT/] }
   ];
   const callsBeforeInvalid = calls.length;
@@ -361,6 +359,9 @@ test("string success=false is a rejected submission, not acceptance", async (t) 
     response.result.structuredContent.error.code,
     "SUBMISSION_REJECTED"
   );
+  assert.match(response.result.content[0].text, /Finish checkout in the DoorDash app/);
+  assert.equal(response.result.structuredContent.error.recovery_tool, undefined);
+  assert.equal(response.result.structuredContent.error.recovery_arguments, undefined);
   assert.equal(store.getSubmissionAttempt("cart-rejected").status, "failed");
   assert.equal(commandCount(calls, "order", "submit"), 1);
   assert.equal(commandCount(calls, "order", "status"), 0);
@@ -536,7 +537,7 @@ test("numeric work IDs copied from preview as strings remain valid", async (t) =
   ]);
 });
 
-test("recorded submission blocks preview, payment, and submit before any CLI call", async (t) => {
+test("recorded submission blocks revalidation and submit before any CLI call", async (t) => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const auth = purchaseAuth(store);
   const calls = [];
@@ -546,18 +547,6 @@ test("recorded submission blocks preview, payment, and submit before any CLI cal
       calls.push(args);
       if (args[0] === "order" && args[1] === "preview") {
         return cliResult(previewResult({ cartUuid: "cart-recorded" }));
-      }
-      if (args[0] === "payment-method" && args[1] === "list") {
-        return cliResult({
-          default_payment_method_id: "pm-1",
-          cards: [
-            {
-              payment_method_id: "pm-1",
-              brand: "Visa",
-              last4: "4242"
-            }
-          ]
-        });
       }
       if (args[0] === "order" && args[1] === "submit") {
         return cliResult({
@@ -584,25 +573,14 @@ test("recorded submission blocks preview, payment, and submit before any CLI cal
     status: "accepted",
     orderUuid: "order-recorded"
   });
-  const before = {
-    preview: commandCount(calls, "order", "preview"),
-    payment: commandCount(calls, "payment-method", "list"),
-    submit: commandCount(calls, "order", "submit")
-  };
+  const callsBeforeSubmit = calls.length;
 
   const response = await mcpRequest(
     mcpHandler,
     auth,
     "order_submit",
     {
-      ...personalSubmitArgs(
-        preview.result.structuredContent.submit_context,
-        {
-          type: "card",
-          brand: "Visa",
-          last4: "4242"
-        }
-      ),
+      ...personalSubmitArgs(preview.result.structuredContent.submit_context),
       priority: true
     },
     2
@@ -613,14 +591,7 @@ test("recorded submission blocks preview, payment, and submit before any CLI cal
     response.result.structuredContent.error.code,
     "SUBMISSION_ALREADY_ATTEMPTED"
   );
-  assert.deepEqual(
-    {
-      preview: commandCount(calls, "order", "preview"),
-      payment: commandCount(calls, "payment-method", "list"),
-      submit: commandCount(calls, "order", "submit")
-    },
-    before
-  );
+  assert.equal(calls.length, callsBeforeSubmit);
 });
 
 test("malformed order UUID keeps the submission outcome unknown", async (t) => {
@@ -671,7 +642,7 @@ test("malformed order UUID keeps the submission outcome unknown", async (t) => {
   assert.equal(commandCount(calls, "order", "status"), 0);
 });
 
-test("numeric default-card IDs match their projected string form", async (t) => {
+test("restricted-item submission directs the user to the DoorDash app", async (t) => {
   const store = new SecurityStore({ databasePath: ":memory:" });
   const auth = purchaseAuth(store);
   const calls = [];
@@ -680,33 +651,14 @@ test("numeric default-card IDs match their projected string form", async (t) => 
     runCli: async (args) => {
       calls.push(args);
       if (args[0] === "order" && args[1] === "preview") {
-        return cliResult(previewResult({ cartUuid: "cart-numeric-card" }));
-      }
-      if (args[0] === "payment-method" && args[1] === "list") {
-        return cliResult({
-          default_payment_method_id: 7,
-          cards: [
-            {
-              payment_method_id: "7",
-              brand: "Visa",
-              last4: "4242"
-            }
-          ]
-        });
+        return cliResult(previewResult({ cartUuid: "cart-restricted" }));
       }
       if (args[0] === "order" && args[1] === "submit") {
-        return cliResult({
-          success: true,
-          order_uuid: "order-numeric-card"
+        const result = cliResult({
+          error_reason: "AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED"
         });
-      }
-      if (args[0] === "order" && args[1] === "status") {
-        return cliResult({
-          order: {
-            order_uuid: "order-numeric-card",
-            status: "successful"
-          }
-        });
+        result.data.isError = true;
+        return result;
       }
       throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
     }
@@ -720,28 +672,27 @@ test("numeric default-card IDs match their projected string form", async (t) => 
     mcpHandler,
     auth,
     "preview_order",
-    { cart_uuid: "cart-numeric-card" }
+    { cart_uuid: "cart-restricted" }
   );
   const response = await mcpRequest(
     mcpHandler,
     auth,
     "order_submit",
-    personalSubmitArgs(
-      preview.result.structuredContent.submit_context,
-      {
-        type: "card",
-        brand: "Visa",
-        last4: "4242"
-      }
-    ),
+    personalSubmitArgs(preview.result.structuredContent.submit_context),
     2
   );
 
-  assert.equal(response.result.isError, undefined, JSON.stringify(response));
+  assert.equal(response.result.isError, true);
   assert.equal(
-    response.result.structuredContent.order_uuid,
-    "order-numeric-card"
+    response.result.structuredContent.error.code,
+    "AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED"
   );
+  assert.match(response.result.content[0].text, /Finish checkout in the DoorDash app/);
+  assert.equal(response.result.structuredContent.error.recovery_tool, undefined);
+  assert.equal(response.result.structuredContent.error.recovery_arguments, undefined);
+  assert.ok(store.getSubmissionAttempt("cart-restricted"));
+  assert.equal(commandCount(calls, "order", "submit"), 1);
+  assert.equal(commandCount(calls, "order", "status"), 0);
 });
 
 test("a selected budget without team_id yields a usable personal context", async (t) => {

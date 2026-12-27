@@ -106,27 +106,18 @@ request. Submission always uses the confirmed
 
 ## Token permissions
 
-Each token has its own **Checkout & card details** checkbox.
-
-Unchecked tokens receive the complete non-purchase tool set. Checked tokens
-also receive:
-
-- `list_payment_methods`
-- `order_submit`
+Each token has its own **Allow purchasing** checkbox. Enabling it adds
+`order_submit` to that token's tools.
 
 Changing the checkbox changes that token immediately. There is no global
 purchase switch. Revoking a token invalidates it immediately.
-
-Payment output contains only card brand, last four digits, expiry, and default
-status. DoorDash CLI cannot return a full card number or CVC, and the wrapper
-does not expose provider/payment IDs.
 
 `order_submit` checks the following before and after submission.
 
 - It requires the exact `submit_context` returned by `preview_order`.
 - It requires an explicit tip in dollars, including an explicit zero.
-- It requires a payment confirmation for the DoorDash account default, a
-  specific default card, or a work budget.
+- It requires a payment confirmation for the DoorDash account default or a
+  work budget.
 - It requires explicit PIN-handoff acknowledgement when the preview says a
   delivery PIN is required.
 - It re-previews immediately before submission and stops on drift.
@@ -149,16 +140,16 @@ client-compatible channels:
   `JSON.stringify(structuredContent)`.
 - `structuredContent` is the stable, versioned machine result.
 
-The advertised output schemas are intentionally shallow: they name the fields
-needed for the next tool without repeating the full response grammar for every tool.
-Every actual response is still checked against the strict internal contract
-before it is returned.
+The advertised output schemas name the fields needed for the next tool. Cart
+add, remove, and show use a compact schema for cart and item handoff. The server
+validates every actual response against the strict internal contract before
+returning it.
 
 Typed errors also return the JSON text copy and `isError: true`.
-`structuredContent.error` contains a stable code, `retryable: false`, and,
-when recovery is possible, the exact `recovery_tool` and
-`recovery_arguments`. Do not repeat the failed call; perform the one stated
-recovery action instead.
+`structuredContent.error` contains a stable code and `retryable: false`. When
+an MCP tool can recover the operation, use the supplied `recovery_tool` and
+`recovery_arguments` once. When checkout requires the DoorDash app, follow the
+error message.
 
 State-changing tools are serialized inside the service. A cart, address,
 preview, reorder, or submission cannot slip between purchase revalidation and
@@ -219,7 +210,6 @@ and submissions use the account-wide default address.
 
 - `search_restaurants`
 - `find_nearby_stores`
-- `get_store_details`
 - `get_menu`
 - `find_items`
 - `get_item_details`
@@ -311,8 +301,9 @@ the modifier variant, the error has `ambiguous: true` and lists every candidate
 request line with its selected options. Inspect the cart and add only a variant
 confirmed missing; never guess which candidate failed.
 
-After a successful add, go straight to `preview_order` for MCP checkout. Call
-`create_checkout_link` on demand for browser checkout.
+After a successful add, go straight to `preview_order` for MCP checkout. If
+the user needs to check out manually, direct them to their cart in the DoorDash
+app.
 
 One `add_cart_items` call accepts at most 20 complete request lines and checks
 at most four distinct item-detail records concurrently.
@@ -353,8 +344,6 @@ requires `group_cart: true` and cannot be used while extending `cart_uuid`.
 - `list_orders`
 - `reorder`
 - `preview_order`
-- `create_checkout_link`
-- `get_receipt`
 - `order_status`
 - `order_submit` — permission-gated
 
@@ -370,10 +359,10 @@ response includes `next_offset`, pass it as `offset` with the same `max`, `days`
 History covers up to the 100 most recent orders from a window of up to 365 days.
 Store search checks that window before paging the matches.
 
-Call `get_receipt` with one `order_uuid` for itemized detail. For several
-receipts, call `list_orders` with `order_uuids` as its only argument. It accepts
-up to 10 distinct IDs and returns details in `orders` and individual lookup
-failures in `receipt_errors`.
+For itemized receipts, call `list_orders` with `order_uuids` as its only
+argument. It accepts one to 10 distinct IDs. The response includes
+`receipt_lookup: true`, successful receipts in `orders`, and individual lookup
+failures in `receipt_errors` when present.
 
 `reorder` first inspects the source order and active same-store carts. It
 refuses to merge into a nonempty cart, performs the upstream reorder exactly
@@ -417,10 +406,11 @@ payment confirmation, and `confirmation: "PLACE ORDER"`. For pickup, copy
 
 A direct request such as “Reorder my last Taco Bell. $6 tip.” counts as
 approval when the preview matches the request and the price is as expected.
-Use the stated tip and the DoorDash account default for personal checkout
-unless the user selects another payment method. Set `payment_confirmation` to
-`{"type":"account_default","acknowledgement":"USE ACCOUNT DEFAULT"}` for the
-account default. `"PLACE ORDER"` is a tool argument the assistant supplies.
+Use the stated tip and set `payment_confirmation` to
+`{"type":"account_default","acknowledgement":"USE ACCOUNT DEFAULT"}` for
+personal checkout. If the user wants a different personal payment method,
+direct them to the DoorDash app. `"PLACE ORDER"` is a tool argument the
+assistant supplies.
 
 Ask once about missing decisions, material changes, or an exceeded price
 limit. Examples include missing items, a substantial price change, and
@@ -438,14 +428,6 @@ required expense code or notes.
 Input validation errors submit nothing and leave the cart's submission record
 untouched. Fix every reported field before retrying with corrected arguments.
 
-### Payments
-
-`list_payment_methods` is a permission-gated lookup for when the user asks to
-see saved cards. If the user wants to verify and approve the specific default
-card, copy `brand` and `last4` from its `is_default` entry into
-`payment_confirmation: {"type":"card","brand":"...","last4":"..."}` after the
-user confirms it.
-
 Every CLI invocation automatically uses root `--json-output` and appends:
 
 ```text
@@ -456,14 +438,14 @@ Every CLI invocation automatically uses root `--json-output` and appends:
 
 The current MCP tool set does not support:
 
-- Adding or changing saved payment methods
+- Viewing, adding, or changing saved payment methods
 - Per-cart delivery addresses
 - Creating or deleting saved addresses
 - Setting an existing cart line to an absolute quantity
 - Merchant tips for pickup
 - Agent checkout for restricted or age-gated items
 
-Browser checkout is the fallback for those cases.
+Use the DoorDash app for those cases.
 
 ## Storage and activity
 

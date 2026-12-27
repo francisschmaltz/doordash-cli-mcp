@@ -23,7 +23,6 @@ import {
   listAddressesArgs,
   listCartsArgs,
   listOrdersArgs,
-  listPaymentMethodsArgs,
   menuArgs,
   orderStatusArgs,
   previewOrderArgs,
@@ -62,7 +61,7 @@ const LOGIN_PATH = path.join(PUBLIC_DIR, "login.html");
 const LOGIN_SCRIPT_PATH = path.join(PUBLIC_DIR, "login.js");
 const STYLES_PATH = path.join(PUBLIC_DIR, "styles.css");
 const SERVER_VERSION = "0.6.0";
-const MCP_INSTRUCTIONS = `Use the exact function names in the current tool definitions, including any prefix shown there. If a result includes recovery_tool, match that canonical name to the corresponding function in the current definitions and follow the result's recovery instructions.
+const MCP_INSTRUCTIONS = `Use the exact function names in the current tool definitions, including any prefix shown there. If a result includes recovery_tool, match that canonical name to the corresponding function in the current definitions and follow the result's recovery instructions. Direct users to the DoorDash app when they want manual checkout or a result calls for it.
 
 NATIVE CARD RECAPS: When a successful tool result for the current reply includes ios_recap_id, write a complete reply for readers on the web. Mark a recap that only repeats facts displayed by that card so iOS can hide the duplicate when it displays the matching card. Copy ios_recap_id exactly into both marker lines, replacing the example ID below. Put each marker on its own line with a blank line before and after it, outside any code fence. Use a separate pair for each card. Keep recommendations, caveats, prices and fees relevant to approval, required choices, warnings, links for checkout or tracking, and actionable next steps outside the markers. Leave ordinary prose unmarked when a tool result has no ios_recap_id. Example:
 
@@ -852,7 +851,7 @@ async function assertCurrentPurchaseAccess(securityStore, authInfo) {
   const current = await securityStore.verifyToken(authInfo?.token);
   if (!current?.allowPurchases) {
     throw new DoorDashCliError(
-      "This bearer token does not allow checkout or card details. Enable its checkbox in the local UI."
+      "This bearer token does not allow order submission. Enable its checkbox in the local UI."
     );
   }
   return current;
@@ -954,27 +953,6 @@ function validateWorkPayment(input, preview, previewArguments) {
         code: "WORK_EXPENSE_DETAILS_REQUIRED",
         cartUuid: input.cartUuid
       }
-    );
-  }
-}
-
-function validateCardPayment(input, { cards }) {
-  const defaultCards = cards.filter((card) => card.is_default === true);
-  if (defaultCards.length !== 1) {
-    throw new DoorDashCliError(
-      "DoorDash did not identify a unique default card. Ask the user to approve the DoorDash account default or offer browser checkout."
-    );
-  }
-
-  const [defaultCard] = defaultCards;
-  if (
-    defaultCard.last4 !== input.paymentConfirmation.last4 ||
-    defaultCard.brand.toLowerCase() !==
-      input.paymentConfirmation.brand.trim().toLowerCase()
-  ) {
-    throw new DoorDashCliError(
-      "The default card changed since confirmation. List the payment methods and ask the user to confirm the current default card.",
-      { code: "PAYMENT_METHOD_CHANGED" }
     );
   }
 }
@@ -1243,14 +1221,11 @@ export function createDoorDashApp({
     return carts;
   }
 
-  async function invoke(args, options = {}, authInfo) {
+  async function invoke(args, options = {}) {
     const contract = options.contract || contractForCommand(args);
     const transform = options.transform || ((data) => data);
     let stateChangeToken;
     try {
-      if (options.requiresPurchaseAccess) {
-        await assertCurrentPurchaseAccess(securityStore, authInfo);
-      }
       if (options.stateMutation) {
         stateChangeToken = acquireCheckoutStateChange(
           options.stateMutation
@@ -1292,11 +1267,7 @@ export function createDoorDashApp({
     }
   }
 
-  async function invokeAtDefaultAddress(
-    input,
-    buildArgs,
-    authInfo
-  ) {
+  async function invokeAtDefaultAddress(input, buildArgs) {
     try {
       const addresses = await executeCli(listAddressesArgs(), {
         project: (data) => projectWithContract(contracts.addresses, data)
@@ -1306,9 +1277,7 @@ export function createDoorDashApp({
         buildArgs({
           ...input,
           ...coordinates
-        }),
-        {},
-        authInfo
+        })
       );
     } catch (error) {
       return toolError(error, contracts.storeSearch);
@@ -1965,7 +1934,7 @@ export function createDoorDashApp({
             nested_options: requestedItem.nestedOptions
           },
           message:
-            "This item is currently unavailable. Do not retry this item; choose a different item or use DoorDash checkout."
+            "This item is currently unavailable. Do not retry this item. Choose a different item or check the DoorDash app."
         });
         continue;
       }
@@ -2220,15 +2189,6 @@ export function createDoorDashApp({
       }
 
       validateWorkPayment(input, preview, recoveryArguments);
-      if (
-        !input.teamId &&
-        input.paymentConfirmation.type === "card"
-      ) {
-        const paymentMethods = await executeCli(listPaymentMethodsArgs(), {
-          project: (data) => projectWithContract(contracts.paymentMethods, data)
-        });
-        validateCardPayment(input, paymentMethods);
-      }
 
       await assertCurrentPurchaseAccess(securityStore, authInfo);
       if (!await securityStore.beginSubmission(input.cartUuid)) {
@@ -2263,12 +2223,12 @@ export function createDoorDashApp({
           error?.details?.code;
         if (upstreamCode === "AGENTIC_RESTRICTED_ITEM_NOT_ALLOWED") {
           throw new DoorDashCliError(
-            "DoorDash rejected agentic submission because this cart requires browser verification. Do not submit it again through MCP; finish through the checkout link.",
+            "DoorDash requires verification for this cart. Finish checkout in the DoorDash app. Do not submit this cart again through MCP.",
             {
               code: upstreamCode,
               cartUuid: input.cartUuid,
               requiresCredentialRenewal: error?.details?.requiresCredentialRenewal === true,
-            cause: error instanceof Error ? error.message : String(error)
+              cause: error instanceof Error ? error.message : String(error)
             }
           );
         }
@@ -2301,7 +2261,7 @@ export function createDoorDashApp({
             submitted.error_message || submitted.message || "Submission failed."
         });
         throw new DoorDashCliError(
-          `${submitted.error_message || submitted.message || "Order submission failed."} This cart cannot be submitted again through MCP; finish in browser checkout or create a new cart.`,
+          `${submitted.error_message || submitted.message || "Order submission failed."} Finish checkout in the DoorDash app. Do not submit this cart again through MCP.`,
           {
             code: "SUBMISSION_REJECTED",
             cartUuid: input.cartUuid
@@ -2440,9 +2400,8 @@ export function createDoorDashApp({
       previewOrder: (input) => previewOrder(input, authInfo),
       removeCartItem,
       reorder,
-      invoke: (args, options) => invoke(args, options, authInfo),
-      invokeAtDefaultAddress: (input, buildArgs) =>
-        invokeAtDefaultAddress(input, buildArgs, authInfo),
+      invoke,
+      invokeAtDefaultAddress,
       submitOrder: (input) => submitOrder(input, authInfo)
     });
 
